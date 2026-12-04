@@ -119,6 +119,8 @@ that hold other projects (`~/Code`) and clones Codex saw with different git remo
 A subdirectory counts in its repository, and a Claude Code session in every repository its shell
 moves to with `cd`. A directory of projects that is no repository (`~/Code`) is no project: a
 session started there counts in the projects it moves to, its time back there in the one before.
+A session an agent runs in its Claude Code scratchpad (`claude -p`, `codex exec`) counts in the
+project the agent was in then; with `--provider codex` alone the agent's history isn't read for it.
 
 A config is optional: it names projects, merges several repositories into one and puts projects in
 groups for `--by group`. It lives in `~/.config/cctrail/config.toml` (`XDG_CONFIG_HOME` moves the
