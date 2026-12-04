@@ -1,6 +1,7 @@
 // Copyright (c) vladkens | MIT License | https://github.com/vladkens/cctrail
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 
 use crate::model::{Session, Ts};
 
@@ -23,7 +24,7 @@ impl Folds {
   /// The repository directory a directory belongs to: its worktree's repository, then the clone
   /// that repository folds into.
   pub fn fold(&self, dir: &str) -> String {
-    let repo = self.worktree(dir);
+    let repo = self.worktree(&repo(dir));
     self.clones.get(&same_path(&repo)).cloned().unwrap_or(repo)
   }
 
@@ -75,7 +76,7 @@ pub fn fold_sessions(sessions: &mut [Session]) -> Folds {
   let mut cache: HashMap<String, String> = HashMap::new();
   for x in sessions.iter_mut() {
     x.cwd = x.workdir.clone();
-    x.workdir = cache.entry(x.cwd.clone()).or_insert_with(|| folds.worktree(&x.cwd)).clone();
+    x.workdir = cache.entry(x.cwd.clone()).or_insert_with(|| folds.worktree(&repo(&x.cwd))).clone();
   }
 
   // One entry per directory however it was spelled (`same_path`), shown as its latest spelling.
@@ -104,6 +105,31 @@ pub fn fold_sessions(sessions: &mut [Session]) -> Folds {
     }
   }
   folds
+}
+
+/// The repository a directory is in, a deleted one in itself: a session that moved within a
+/// repository (`cd src`) stays in it.
+fn repo(dir: &str) -> String {
+  match repository(dir) {
+    Some(x) if x != Path::new(dir) => x.to_string_lossy().to_string(),
+    _ => dir.to_string(),
+  }
+}
+
+/// The repository a directory is in on disk: the nearest directory up from it with a `.git`. Never
+/// the home directory or one above it, which may be kept in git too.
+pub fn repository(dir: &str) -> Option<&Path> {
+  let path = Path::new(dir);
+  let home = crate::config::home_dir();
+  for x in path.ancestors().filter(|_| path.is_absolute()) {
+    if x.parent().is_none() || home.as_ref().is_some_and(|h| h.starts_with(x)) {
+      break;
+    }
+    if x.join(".git").exists() {
+      return Some(x);
+    }
+  }
+  None
 }
 
 /// A repository directory as the sessions saw it.
@@ -254,6 +280,31 @@ mod tests {
     for (dir, repo) in cases {
       assert_eq!(folds.fold(dir), repo, "{dir}");
     }
+  }
+
+  #[test]
+  fn folds_directories_into_their_repository_on_disk() {
+    let dir = std::env::temp_dir().join(format!("cctrail-repos-{}", std::process::id()));
+    for x in ["app/.git", "app/src/ui", "app/3rd/lib/.git", "app/.worktrees/a/src", "plain/x"] {
+      std::fs::create_dir_all(dir.join(x)).unwrap();
+    }
+    std::fs::write(dir.join("app/.worktrees/a/.git"), "gitdir: ../../.git/worktrees/a").unwrap();
+    let path = |x: &str| dir.join(x).to_string_lossy().to_string();
+    let folds = Folds::new(&[]);
+    let cases = [
+      ("app", "app"),
+      ("app/src/ui", "app"),
+      // A repository inside another one is its own.
+      ("app/3rd/lib", "app/3rd/lib"),
+      ("app/.worktrees/a/src", "app"),
+      // Outside a repository, or gone: the directory.
+      ("plain/x", "plain/x"),
+      ("gone/src", "gone/src"),
+    ];
+    for (x, expected) in cases {
+      assert_eq!(folds.fold(&path(x)), path(expected), "{x}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
   }
 
   #[test]
