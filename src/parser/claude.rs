@@ -243,11 +243,12 @@ pub fn parse(roots: &[PathBuf], swears: Option<&Dict>) -> Vec<Session> {
   let (mut sessions, dirs): (Vec<Session>, Vec<_>) = parsed
     .into_iter()
     .map(|mut x| {
-      // A directory no event was logged in counts nowhere.
+      // A directory no event was logged in counts nowhere; events before the first are in it.
       let n = x.session.events.len();
       let ends: Vec<usize> = x.dirs.iter().skip(1).map(|d| d.0).chain([n]).collect();
-      let dirs = x.dirs.into_iter().zip(ends).filter(|(d, end)| *end > d.0).map(|x| x.0);
-      let dirs = project_dirs(&dirs.collect::<Vec<_>>());
+      let dirs = x.dirs.into_iter().zip(ends).enumerate();
+      let dirs = dirs.filter(|(i, (d, end))| *end > if *i == 0 { 0 } else { d.0 });
+      let dirs = project_dirs(&dirs.map(|x| x.1.0).collect::<Vec<_>>());
       if let Some(d) = dirs.first() {
         x.session.workdir = d.1.clone();
       }
@@ -699,6 +700,27 @@ mod tests {
       sessions.iter().map(|x| (x.workdir.as_str(), x.is_main)).collect();
     dirs.sort();
     assert_eq!(dirs, [("/b", false), ("/b", true)]);
+  }
+
+  #[test]
+  fn counts_events_before_the_first_directory_in_it() {
+    let dir = std::env::temp_dir().join(format!("cctrail-claude-late-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("s/subagents")).unwrap();
+    // The launch logs no directory; the first one comes on a line without an event.
+    let lines = [
+      r#"{"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": {"id": "m", "content": [{"type": "tool_use", "id": "t", "name": "Agent"}], "usage": {"input_tokens": 1}}}"#,
+      r#"{"type": "user", "timestamp": "2026-01-01T00:00:01Z", "cwd": "/a", "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}, "toolUseResult": {"agentId": "x"}}"#,
+    ];
+    std::fs::write(dir.join("s.jsonl"), lines.join("\n")).unwrap();
+    let agent = r#"{"type": "assistant", "timestamp": "2026-01-01T00:00:01Z", "message": {"id": "a", "usage": {"input_tokens": 2}}}"#;
+    std::fs::write(dir.join("s/subagents/agent-x.jsonl"), agent).unwrap();
+
+    let sessions = parse(std::slice::from_ref(&dir), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut dirs: Vec<(&str, bool)> =
+      sessions.iter().map(|x| (x.workdir.as_str(), x.is_main)).collect();
+    dirs.sort();
+    assert_eq!(dirs, [("/a", false), ("/a", true)]);
   }
 
   #[test]
