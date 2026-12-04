@@ -243,6 +243,10 @@ pub fn parse(roots: &[PathBuf], swears: Option<&Dict>) -> Vec<Session> {
   let (mut sessions, dirs): (Vec<Session>, Vec<_>) = parsed
     .into_iter()
     .map(|mut x| {
+      // A directory no event was logged in counts nowhere.
+      let ends: Vec<usize> = x.dirs.iter().skip(1).map(|d| d.0).collect();
+      let ends = ends.into_iter().chain([x.session.events.len()]);
+      x.dirs = x.dirs.into_iter().zip(ends).filter(|(d, end)| *end > d.0).map(|x| x.0).collect();
       let dirs = project_dirs(&x.dirs);
       if let Some(d) = dirs.first() {
         x.session.workdir = d.1.clone();
@@ -671,6 +675,29 @@ mod tests {
     dirs.sort();
     let expected = [(path("app"), false, 32), (path("app"), true, 3), (path("app/src"), true, 12)];
     assert_eq!(dirs, [&expected[..], &[(path("web"), true, 16)]].concat());
+  }
+
+  #[test]
+  fn skips_a_directory_without_events() {
+    let dir = std::env::temp_dir().join(format!("cctrail-claude-empty-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("s/subagents")).unwrap();
+    // A first line in `/a` logs no event; the work and the agent's launch are in `/b`.
+    let lines = [
+      r#"{"type": "attachment", "cwd": "/a"}"#,
+      r#"{"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "cwd": "/b", "message": {"id": "m", "content": [{"type": "tool_use", "id": "t", "name": "Agent"}], "usage": {"input_tokens": 1}}}"#,
+      r#"{"type": "user", "timestamp": "2026-01-01T00:00:01Z", "cwd": "/b", "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}, "toolUseResult": {"agentId": "x"}}"#,
+    ];
+    std::fs::write(dir.join("s.jsonl"), lines.join("\n")).unwrap();
+    // The agent's log names no directory.
+    let agent = r#"{"type": "assistant", "timestamp": "2026-01-01T00:00:01Z", "message": {"id": "a", "usage": {"input_tokens": 2}}}"#;
+    std::fs::write(dir.join("s/subagents/agent-x.jsonl"), agent).unwrap();
+
+    let sessions = parse(std::slice::from_ref(&dir), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut dirs: Vec<(&str, bool)> =
+      sessions.iter().map(|x| (x.workdir.as_str(), x.is_main)).collect();
+    dirs.sort();
+    assert_eq!(dirs, [("/b", false), ("/b", true)]);
   }
 
   #[test]
