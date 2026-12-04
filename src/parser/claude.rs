@@ -131,11 +131,15 @@ struct Fallback {
   at: usize,
   usage: Usage,
   speed: Option<Speed>,
+  /// How many working directories its session had logged then.
+  dirs: usize,
 }
 
 struct Parsed {
   path: PathBuf,
   session: Session,
+  /// Each working directory the log moved to and the index of its first event.
+  dirs: Vec<(usize, String)>,
   calls: Vec<AgentCall>,
   fallbacks: Vec<Fallback>,
 }
@@ -214,25 +218,116 @@ pub fn parse(roots: &[PathBuf], swears: Option<&Dict>) -> Vec<Session> {
       // A result without usage (a background agent's `async_launched`, a skill's `forked`) is no
       // agent's work: its time stays the spawning session's, under the model answering there.
       if x.usage.total() == 0 {
-        stamps.extend(x.ts.map(|ts| (x.at, ts)));
+        stamps.extend(x.ts.map(|ts| (x.at, ts, x.dirs)));
         continue;
       }
       parents.insert(parsed.len(), parent);
       let mut session = Session::new(&x.id, false, "unknown", Provider::Claude);
       let usage = Some(x.usage);
       session.events.push(Event { ts: x.ts, usage, speed: x.speed, ..Default::default() });
-      parsed.push(Parsed { path: PathBuf::new(), session, calls: vec![], fallbacks: vec![] });
+      // The agent worked where its parent was when it returned.
+      let dir = x.dirs.checked_sub(1).and_then(|i| parsed[parent].dirs.get(i));
+      let dirs = dir.map(|x| (0, x.1.clone())).into_iter().collect();
+      let calls = vec![];
+      parsed.push(Parsed { path: PathBuf::new(), session, dirs, calls, fallbacks: vec![] });
     }
-    let events = &mut parsed[parent].session.events;
-    for (at, ts) in stamps.into_iter().rev() {
-      events.insert(at.min(events.len()), Event::activity(ts));
+    let x = &mut parsed[parent];
+    for (at, ts, dirs) in stamps.into_iter().rev() {
+      x.session.events.insert(at.min(x.session.events.len()), Event::activity(ts));
+      // The directories logged after it start an event later.
+      x.dirs.iter_mut().skip(dirs).for_each(|d| d.0 += 1);
     }
   }
 
-  let mut sessions: Vec<Session> = parsed.into_iter().map(|x| x.session).collect();
+  // An agent that logged no directory works in its main session's first project.
+  let (mut sessions, dirs): (Vec<Session>, Vec<_>) = parsed
+    .into_iter()
+    .map(|mut x| {
+      // A directory no event was logged in counts nowhere; events before the first are in it.
+      let n = x.session.events.len();
+      let ends: Vec<usize> = x.dirs.iter().skip(1).map(|d| d.0).chain([n]).collect();
+      let dirs = x.dirs.into_iter().zip(ends).enumerate();
+      let dirs = dirs.filter(|(i, (d, end))| *end > if *i == 0 { 0 } else { d.0 });
+      let dirs = project_dirs(&dirs.map(|x| x.1.0).collect::<Vec<_>>());
+      if let Some(d) = dirs.first() {
+        x.session.workdir = d.1.clone();
+      }
+
+      (x.session, dirs)
+    })
+    .unzip();
   inherit_roots(&mut sessions, &parents);
+  let mut sessions: Vec<Session> =
+    sessions.into_iter().zip(dirs).flat_map(|(x, dirs)| split_by_dir(x, &dirs)).collect();
   sessions.retain(|x| !x.events.is_empty());
   sessions
+}
+
+/// A session per project its log moved to: Claude Code's shell keeps a `cd`, each line its `cwd`.
+fn split_by_dir(mut session: Session, dirs: &[(usize, String)]) -> Vec<Session> {
+  if let [(_, dir)] = dirs {
+    session.workdir = dir.clone();
+  }
+
+  if dirs.len() < 2 {
+    return vec![session];
+  }
+
+  let mut events = std::mem::take(&mut session.events).into_iter();
+  let mut out: Vec<Session> = vec![];
+  for (i, (at, dir)) in dirs.iter().enumerate() {
+    // Events before the first logged directory are in it.
+    let n =
+      dirs.get(i + 1).map_or(usize::MAX, |x| x.0).saturating_sub(if i == 0 { 0 } else { *at });
+    let i = match out.iter().position(|x| x.workdir == *dir) {
+      Some(i) => i,
+      None => {
+        out.push(Session { workdir: dir.clone(), ..session.clone() });
+        out.len() - 1
+      }
+    };
+    out[i].events.extend(events.by_ref().take(n));
+  }
+
+  out
+}
+
+/// Each run's project: a directory of projects the log went down from takes the one before or
+/// after.
+fn project_dirs(dirs: &[(usize, String)]) -> Vec<(usize, String)> {
+  let below = |x: &str, dir: &str| {
+    let dir = dir.trim_end_matches(['/', '\\']);
+    x.len() > dir.len() + 1 && x.starts_with(dir) && x[dir.len()..].starts_with(['/', '\\'])
+  };
+  let mut holds: HashMap<&str, bool> = HashMap::new();
+  let mut out: Vec<(usize, &str, bool)> = vec![];
+  for (at, dir) in dirs {
+    let holds = *holds.entry(dir).or_insert_with(|| {
+      let holds = dirs.iter().any(|x| below(&x.1, dir)) && Path::new(dir).is_dir();
+      holds && crate::workdir::repository(dir).is_none()
+    });
+    out.push((*at, dir, holds));
+  }
+
+  let mut last = None;
+  for x in out.iter_mut() {
+    match (x.2, last) {
+      (true, Some(dir)) => (x.1, x.2) = (dir, false),
+      (true, None) => {}
+      (false, _) => last = Some(x.1),
+    }
+  }
+
+  let mut next = None;
+  for x in out.iter_mut().rev() {
+    match (x.2, next) {
+      (true, Some(dir)) => x.1 = dir,
+      (true, None) => {}
+      (false, _) => next = Some(x.1),
+    }
+  }
+
+  out.into_iter().map(|x| (x.0, x.1.to_string())).collect()
 }
 
 fn parse_file(path: &Path, swears: Option<&Dict>) -> Parsed {
@@ -245,14 +340,15 @@ fn parse_file(path: &Path, swears: Option<&Dict>) -> Parsed {
   let swears = swears.filter(|_| !is_agent);
   let mut calls = vec![];
   let mut fallbacks = vec![];
+  let mut dirs: Vec<(usize, String)> = vec![];
   let mut turns: HashMap<TurnKey, usize> = HashMap::new();
   let mut replies = Replies::default();
 
   jsonl(path, |line: Line, raw| {
-    if session.workdir == "unknown"
-      && let Some(cwd) = line.cwd.str()
+    if let Some(cwd) = line.cwd.str()
+      && dirs.last().is_none_or(|x| x.1 != cwd)
     {
-      session.workdir = cwd.to_string();
+      dirs.push((session.events.len(), cwd.to_string()));
     }
     match line.kind.str() {
       Some("assistant") => {
@@ -269,7 +365,7 @@ fn parse_file(path: &Path, swears: Option<&Dict>) -> Parsed {
       }
       Some("user") if !line.meta.truthy() => {
         let n = session.events.len();
-        record_user(&mut session, &mut calls, &mut fallbacks, &line);
+        record_user(&mut session, &mut calls, &mut fallbacks, dirs.len(), &line);
         if let Some(dict) = swears
           && let Some(ts) = session.events.get(n).and_then(|x| x.ts)
           && let Some(words) = prompt(raw)
@@ -282,7 +378,7 @@ fn parse_file(path: &Path, swears: Option<&Dict>) -> Parsed {
     true
   });
   replies.finish(&mut session.events);
-  Parsed { path: path.to_path_buf(), session, calls, fallbacks }
+  Parsed { path: path.to_path_buf(), session, dirs, calls, fallbacks }
 }
 
 /// One API response spans several lines (one per content block); merge them into one event.
@@ -343,6 +439,7 @@ fn record_user(
   session: &mut Session,
   calls: &mut [AgentCall],
   fallbacks: &mut Vec<Fallback>,
+  dirs: usize,
   line: &Line,
 ) {
   let Some(message) = &line.message.0 else { return };
@@ -362,6 +459,7 @@ fn record_user(
       at: session.events.len(),
       usage: raw.map(|x| x.usage()).unwrap_or_default(),
       speed: raw.and_then(|x| x.speed()),
+      dirs,
     });
     return;
   }
@@ -513,16 +611,116 @@ mod tests {
     let lines = [
       r#"{"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "cwd": "/repo", "message": {"content": [{"type": "tool_use", "id": "tool", "name": "Agent"}], "usage": {}}}"#,
       r#"{"type": "user", "timestamp": "2026-01-01T00:00:01Z", "message": {"content": [{"type": "tool_result", "tool_use_id": "tool"}]}, "toolUseResult": {"agentId": "agent", "usage": {"input_tokens": 2, "output_tokens": 3}}}"#,
+      r#"{"type": "user", "timestamp": "2026-01-01T00:00:02Z", "cwd": "/other", "message": {"content": "next"}}"#,
+      r#"{"type": "assistant", "timestamp": "2026-01-01T00:00:03Z", "cwd": "/other", "message": {"content": [{"type": "tool_use", "id": "tool2", "name": "Agent"}], "usage": {}}}"#,
+      r#"{"type": "user", "timestamp": "2026-01-01T00:00:04Z", "cwd": "/other", "message": {"content": [{"type": "tool_result", "tool_use_id": "tool2"}]}, "toolUseResult": {"agentId": "agent2", "usage": {"input_tokens": 7}}}"#,
     ];
     std::fs::write(dir.join("main.jsonl"), lines.join("\n")).unwrap();
 
     let sessions = parse(std::slice::from_ref(&dir), None);
     std::fs::remove_dir_all(&dir).unwrap();
     let main = sessions.iter().find(|x| x.is_main).unwrap();
-    let agent = sessions.iter().find(|x| !x.is_main).unwrap();
-    assert_eq!(agent.root_id, main.id);
-    assert_eq!(agent.workdir, "/repo");
-    assert_eq!(total(std::slice::from_ref(agent)), 5);
+    // Each agent works where its parent was when it returned.
+    for (id, dir, tokens) in [("agent", "/repo", 5), ("agent2", "/other", 7)] {
+      let agent = sessions.iter().find(|x| x.id == id).unwrap();
+      assert_eq!(agent.root_id, main.id);
+      assert_eq!((agent.workdir.as_str(), total(std::slice::from_ref(agent))), (dir, tokens));
+    }
+  }
+
+  #[test]
+  fn follows_the_shell_between_projects() {
+    let dir = std::env::temp_dir().join(format!("cctrail-claude-cd-{}", std::process::id()));
+    // A directory of projects, which is no repository, and two repositories in it.
+    let code = dir.join("code");
+    for x in ["app/.git", "app/src", "web/.git"] {
+      std::fs::create_dir_all(code.join(x)).unwrap();
+    }
+
+    let path = |x: &str| code.join(x).to_string_lossy().to_string();
+    let line = |n: u64, cwd: &str| {
+      let cwd = serde_json::to_string(cwd).unwrap();
+      format!(
+        r#"{{"type": "assistant", "timestamp": "2026-01-01T00:00:0{n}Z", "cwd": {cwd}, "message": {{"id": "m{n}", "usage": {{"input_tokens": {}}}}}}}"#,
+        1 << n
+      )
+    };
+    let app = serde_json::to_string(&path("app")).unwrap();
+    let lines = [
+      line(0, &path("")),
+      line(1, &path("app")),
+      format!(
+        r#"{{"type": "assistant", "timestamp": "2026-01-01T00:00:01Z", "cwd": {app}, "message": {{"id": "call", "content": [{{"type": "tool_use", "id": "t", "name": "Agent"}}], "usage": {{}}}}}}"#
+      ),
+      format!(
+        r#"{{"type": "user", "timestamp": "2026-01-01T00:00:01Z", "cwd": {app}, "message": {{"content": [{{"type": "tool_result", "tool_use_id": "t"}}]}}, "toolUseResult": {{"agentId": "x"}}}}"#
+      ),
+      line(2, &path("app/src")),
+      line(3, &path("")),
+      line(4, &path("web")),
+    ];
+    let logs = dir.join("projects/p");
+    std::fs::create_dir_all(logs.join("s/subagents")).unwrap();
+    std::fs::write(logs.join("s.jsonl"), lines.join("\n")).unwrap();
+    // An agent's log without a working directory.
+    let agent = r#"{"type": "assistant", "timestamp": "2026-01-01T00:00:01Z", "message": {"id": "a", "usage": {"input_tokens": 32}}}"#;
+    std::fs::write(logs.join("s/subagents/agent-x.jsonl"), agent).unwrap();
+
+    let sessions = parse(std::slice::from_ref(&dir), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(sessions.iter().all(|x| x.root_id == "s"));
+    // `~/Code` counts in the first project, then in the one before; the agent in the first one.
+    let mut dirs: Vec<(String, bool, u64)> = sessions
+      .iter()
+      .map(|x| (x.workdir.clone(), x.is_main, total(std::slice::from_ref(x))))
+      .collect();
+    dirs.sort();
+    let expected = [(path("app"), false, 32), (path("app"), true, 3), (path("app/src"), true, 12)];
+    assert_eq!(dirs, [&expected[..], &[(path("web"), true, 16)]].concat());
+  }
+
+  #[test]
+  fn skips_a_directory_without_events() {
+    let dir = std::env::temp_dir().join(format!("cctrail-claude-empty-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("s/subagents")).unwrap();
+    // A first line in `/a` logs no event; the work and the agent's launch are in `/b`.
+    let lines = [
+      r#"{"type": "attachment", "cwd": "/a"}"#,
+      r#"{"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "cwd": "/b", "message": {"id": "m", "content": [{"type": "tool_use", "id": "t", "name": "Agent"}], "usage": {"input_tokens": 1}}}"#,
+      r#"{"type": "user", "timestamp": "2026-01-01T00:00:01Z", "cwd": "/b", "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}, "toolUseResult": {"agentId": "x"}}"#,
+    ];
+    std::fs::write(dir.join("s.jsonl"), lines.join("\n")).unwrap();
+    // The agent's log names no directory.
+    let agent = r#"{"type": "assistant", "timestamp": "2026-01-01T00:00:01Z", "message": {"id": "a", "usage": {"input_tokens": 2}}}"#;
+    std::fs::write(dir.join("s/subagents/agent-x.jsonl"), agent).unwrap();
+
+    let sessions = parse(std::slice::from_ref(&dir), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut dirs: Vec<(&str, bool)> =
+      sessions.iter().map(|x| (x.workdir.as_str(), x.is_main)).collect();
+    dirs.sort();
+    assert_eq!(dirs, [("/b", false), ("/b", true)]);
+  }
+
+  #[test]
+  fn counts_events_before_the_first_directory_in_it() {
+    let dir = std::env::temp_dir().join(format!("cctrail-claude-late-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("s/subagents")).unwrap();
+    // The launch logs no directory; the first one comes on a line without an event.
+    let lines = [
+      r#"{"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": {"id": "m", "content": [{"type": "tool_use", "id": "t", "name": "Agent"}], "usage": {"input_tokens": 1}}}"#,
+      r#"{"type": "user", "timestamp": "2026-01-01T00:00:01Z", "cwd": "/a", "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}, "toolUseResult": {"agentId": "x"}}"#,
+    ];
+    std::fs::write(dir.join("s.jsonl"), lines.join("\n")).unwrap();
+    let agent = r#"{"type": "assistant", "timestamp": "2026-01-01T00:00:01Z", "message": {"id": "a", "usage": {"input_tokens": 2}}}"#;
+    std::fs::write(dir.join("s/subagents/agent-x.jsonl"), agent).unwrap();
+
+    let sessions = parse(std::slice::from_ref(&dir), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut dirs: Vec<(&str, bool)> =
+      sessions.iter().map(|x| (x.workdir.as_str(), x.is_main)).collect();
+    dirs.sort();
+    assert_eq!(dirs, [("/a", false), ("/a", true)]);
   }
 
   #[test]
@@ -568,6 +766,53 @@ mod tests {
     assert_eq!(events, [(0, false), (1, true), (2, false), (3, true), (4, false), (5, true)]);
     let agent = sessions.iter().find(|x| !x.is_main).unwrap();
     assert_eq!((agent.id.as_str(), total(std::slice::from_ref(agent))), ("a3", 5));
+  }
+
+  #[test]
+  fn keeps_a_launch_in_the_directory_it_was_logged_in() {
+    let dir = std::env::temp_dir().join(format!("cctrail-claude-launch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prompt = |n: u8, cwd: &str| {
+      format!(
+        r#"{{"type": "user", "timestamp": "2026-01-01T00:00:0{n}Z", "cwd": "{cwd}", "message": {{"content": "go"}}}}"#
+      )
+    };
+    let call = |n: u8, cwd: &str| {
+      format!(
+        r#"{{"type": "assistant", "timestamp": "2026-01-01T00:00:0{n}Z", "cwd": "{cwd}", "message": {{"id": "m{n}", "content": [{{"type": "tool_use", "id": "t{n}", "name": "Agent"}}], "usage": {{"input_tokens": 1}}}}}}"#
+      )
+    };
+    let result = |n: u8, cwd: &str| {
+      format!(
+        r#"{{"type": "user", "timestamp": "2026-01-01T00:00:0{n}Z", "cwd": "{cwd}", "message": {{"content": [{{"type": "tool_result", "tool_use_id": "t{}"}}]}}, "toolUseResult": {{"status": "async_launched", "agentId": "a{n}"}}}}"#,
+        n - 1
+      )
+    };
+    // Launches logged before a move and after one, the latter the only line in its directory.
+    let lines = [
+      prompt(0, "/a"),
+      call(1, "/a"),
+      result(2, "/a"),
+      prompt(3, "/b"),
+      call(4, "/b"),
+      result(5, "/c"),
+      prompt(6, "/d"),
+    ];
+    std::fs::write(dir.join("main.jsonl"), lines.join("\n")).unwrap();
+
+    let sessions = parse(std::slice::from_ref(&dir), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let start = sessions.iter().flat_map(|x| &x.events).filter_map(|x| x.ts).min().unwrap();
+    let mut dirs: Vec<(&str, Vec<i64>)> = sessions
+      .iter()
+      .map(|x| {
+        let secs = x.events.iter().map(|e| (e.ts.unwrap() - start) / 1_000_000).collect();
+        (x.workdir.as_str(), secs)
+      })
+      .collect();
+    dirs.sort();
+    let expected = [("/a", vec![0, 1, 2]), ("/b", vec![3, 4]), ("/c", vec![5]), ("/d", vec![6])];
+    assert_eq!(dirs, expected);
   }
 
   #[test]

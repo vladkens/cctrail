@@ -116,6 +116,10 @@ Every repository is a row, named by its directory. Agent worktrees count as thei
 paths (directories with the same name) count as the one used last. Temp directories, directories
 that hold other projects (`~/Code`) and clones Codex saw with different git remotes stay apart.
 
+A subdirectory counts in its repository, and a Claude Code session in every repository its shell
+moves to with `cd`. A directory of projects that is no repository (`~/Code`) is no project: a
+session started there counts in the projects it moves to, its time back there in the one before.
+
 A config is optional: it names projects, merges several repositories into one and puts projects in
 groups for `--by group`. It lives in `~/.config/cctrail/config.toml` (`XDG_CONFIG_HOME` moves the
 root, `CCTRAIL_CONFIG` sets the full path):
@@ -205,7 +209,7 @@ models are listed below the report.
 
 ## 🤝 Contributing
 
-Pull requests are welcome, and so are your agents: point them at [agents.md](agents.md).
+Pull requests are welcome, and so are your agents: point them at [AGENTS.md](AGENTS.md).
 
 <details>
 <summary>Installing a branch</summary>

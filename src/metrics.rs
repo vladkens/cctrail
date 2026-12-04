@@ -240,7 +240,8 @@ pub struct Stat {
   pub name: String,
   /// The name is a configured project or group, not a working directory or `@unmapped`.
   pub mapped: bool,
-  pub sessions: usize,
+  /// The main sessions counted: one that moved between projects counts in each, once in a total.
+  pub roots: BTreeSet<(Provider, String)>,
   pub usage: Usage,
   pub cost: f64,
   /// Microseconds, whole seconds.
@@ -249,6 +250,12 @@ pub struct Stat {
   pub last: Option<Ts>,
   /// The logged directories grouped here, sorted.
   pub paths: Vec<String>,
+}
+
+impl Stat {
+  pub fn sessions(&self) -> usize {
+    self.roots.len()
+  }
 }
 
 /// Billable events as `(session, event)` indexes in history order: not failed, with usage, and
@@ -445,7 +452,7 @@ pub fn stats_by(
   }
   for (name, x) in roots {
     if let Some(stat) = stats.get_mut(name) {
-      stat.sessions = x.len();
+      stat.roots = x.into_iter().map(|(p, id)| (p, id.to_string())).collect();
     }
   }
   for (name, x) in paths {
@@ -464,7 +471,7 @@ pub fn stats_by(
 pub fn combine_stats<'a>(name: &str, stats: impl IntoIterator<Item = &'a Stat>) -> Stat {
   let mut total = Stat { name: name.to_string(), ..Default::default() };
   for x in stats {
-    total.sessions += x.sessions;
+    total.roots.extend(x.roots.iter().cloned());
     total.usage += x.usage;
     total.cost += x.cost;
     total.active += x.active;
@@ -640,6 +647,24 @@ mod tests {
   }
 
   #[test]
+  fn counts_a_session_in_each_project_once_in_the_total() {
+    let at = ts("2026-01-01T10:00:00Z");
+    // One session that moved from `/first` to `/second`, and another one.
+    let mut moved = session("/second", at + 3600 * MICROS);
+    moved.root_id = "/first".into();
+    let sessions = [session("/first", at), moved, session("/third", at)];
+    let stats = stats_by(
+      &sessions,
+      &billable_events(&sessions),
+      &DateRange::default(),
+      &Config::default(),
+      By::Dir,
+    );
+    assert!(stats.iter().all(|x| x.sessions() == 1), "{stats:?}");
+    assert_eq!(combine_stats("total", &stats).sessions(), 2);
+  }
+
+  #[test]
   fn rounds_divided_time_keeping_the_total() {
     let micros = HashMap::from([("a", 1_400_000), ("b", 1_300_000), ("c", 1_300_000)]);
     let seconds = whole_seconds(micros);
@@ -783,7 +808,7 @@ mod tests {
     let day = local_date(at);
     let range = DateRange { since: Some(day), until: Some(day) };
     let stat = &stats_by(&[x], &events, &range, &Config::default(), By::Dir)[0];
-    assert_eq!((stat.sessions, stat.usage.total(), stat.active), (1, 100, 0));
+    assert_eq!((stat.sessions(), stat.usage.total(), stat.active), (1, 100, 0));
     assert_eq!((stat.first, stat.last), (None, None));
   }
 
