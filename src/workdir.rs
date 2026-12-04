@@ -107,8 +107,7 @@ pub fn fold_sessions(sessions: &mut [Session]) -> Folds {
   folds
 }
 
-/// The repository a directory is in, a deleted one in itself: a session that moved within a
-/// repository (`cd src`) stays in it.
+/// The repository a directory is in, a gone one itself: a session's `cd src` stays in it.
 fn repo(dir: &str) -> String {
   match repository(dir) {
     Some(x) if x != Path::new(dir) => x.to_string_lossy().to_string(),
@@ -116,8 +115,7 @@ fn repo(dir: &str) -> String {
   }
 }
 
-/// The repository a directory is in on disk: the nearest directory up from it with a `.git`. Never
-/// the home directory or one above it, which may be kept in git too.
+/// The nearest directory up with a `.git` on disk, below the home, which may be in git too.
 pub fn repository(dir: &str) -> Option<&Path> {
   let path = Path::new(dir);
   let home = crate::config::home_dir();
@@ -125,10 +123,12 @@ pub fn repository(dir: &str) -> Option<&Path> {
     if x.parent().is_none() || home.as_ref().is_some_and(|h| h.starts_with(x)) {
       break;
     }
+
     if x.join(".git").exists() {
       return Some(x);
     }
   }
+
   None
 }
 
@@ -288,6 +288,7 @@ mod tests {
     for x in ["app/.git", "app/src/ui", "app/3rd/lib/.git", "app/.worktrees/a/src", "plain/x"] {
       std::fs::create_dir_all(dir.join(x)).unwrap();
     }
+
     std::fs::write(dir.join("app/.worktrees/a/.git"), "gitdir: ../../.git/worktrees/a").unwrap();
     let path = |x: &str| dir.join(x).to_string_lossy().to_string();
     let folds = Folds::new(&[]);
@@ -304,6 +305,7 @@ mod tests {
     for (x, expected) in cases {
       assert_eq!(folds.fold(&path(x)), path(expected), "{x}");
     }
+
     std::fs::remove_dir_all(&dir).unwrap();
   }
 

@@ -244,13 +244,14 @@ pub fn parse(roots: &[PathBuf], swears: Option<&Dict>) -> Vec<Session> {
     .into_iter()
     .map(|mut x| {
       // A directory no event was logged in counts nowhere.
-      let ends: Vec<usize> = x.dirs.iter().skip(1).map(|d| d.0).collect();
-      let ends = ends.into_iter().chain([x.session.events.len()]);
-      x.dirs = x.dirs.into_iter().zip(ends).filter(|(d, end)| *end > d.0).map(|x| x.0).collect();
-      let dirs = project_dirs(&x.dirs);
+      let n = x.session.events.len();
+      let ends: Vec<usize> = x.dirs.iter().skip(1).map(|d| d.0).chain([n]).collect();
+      let dirs = x.dirs.into_iter().zip(ends).filter(|(d, end)| *end > d.0).map(|x| x.0);
+      let dirs = project_dirs(&dirs.collect::<Vec<_>>());
       if let Some(d) = dirs.first() {
         x.session.workdir = d.1.clone();
       }
+
       (x.session, dirs)
     })
     .unzip();
@@ -261,19 +262,18 @@ pub fn parse(roots: &[PathBuf], swears: Option<&Dict>) -> Vec<Session> {
   sessions
 }
 
-/// A session for each project its log moved to, with the events logged there in order. Claude
-/// Code's shell keeps a `cd` and every line logs the directory it was written in: a session started
-/// in a directory of projects (`~/Code`) works in each project it moves to.
+/// A session per project its log moved to: Claude Code's shell keeps a `cd`, each line its `cwd`.
 fn split_by_dir(mut session: Session, dirs: &[(usize, String)]) -> Vec<Session> {
   if let [(_, dir)] = dirs {
     session.workdir = dir.clone();
   }
+
   if dirs.len() < 2 {
     return vec![session];
   }
-  let events = std::mem::take(&mut session.events);
+
+  let mut events = std::mem::take(&mut session.events).into_iter();
   let mut out: Vec<Session> = vec![];
-  let mut events = events.into_iter();
   for (i, (at, dir)) in dirs.iter().enumerate() {
     // Events before the first logged directory are in it.
     let n =
@@ -287,14 +287,12 @@ fn split_by_dir(mut session: Session, dirs: &[(usize, String)]) -> Vec<Session> 
     };
     out[i].events.extend(events.by_ref().take(n));
   }
+
   out
 }
 
-/// The directory each run of a log's events counts in. A directory on disk in no repository that
-/// the log moved down from holds projects and is none (`~/Code`, from which it went to
-/// `~/Code/app`): its events count in the project before, at the start in the one after. Claude
-/// Code resets the shell there after a `cd` out of the allowed directories, so a session in a
-/// project logs lines there now and then.
+/// Each run's project: a directory of projects the log went down from takes the one before or
+/// after.
 fn project_dirs(dirs: &[(usize, String)]) -> Vec<(usize, String)> {
   let below = |x: &str, dir: &str| {
     let dir = dir.trim_end_matches(['/', '\\']);
@@ -309,6 +307,7 @@ fn project_dirs(dirs: &[(usize, String)]) -> Vec<(usize, String)> {
     });
     out.push((*at, dir, holds));
   }
+
   let mut last = None;
   for x in out.iter_mut() {
     match (x.2, last) {
@@ -317,6 +316,7 @@ fn project_dirs(dirs: &[(usize, String)]) -> Vec<(usize, String)> {
       (false, _) => last = Some(x.1),
     }
   }
+
   let mut next = None;
   for x in out.iter_mut().rev() {
     match (x.2, next) {
@@ -325,6 +325,7 @@ fn project_dirs(dirs: &[(usize, String)]) -> Vec<(usize, String)> {
       (false, _) => next = Some(x.1),
     }
   }
+
   out.into_iter().map(|x| (x.0, x.1.to_string())).collect()
 }
 
@@ -634,6 +635,7 @@ mod tests {
     for x in ["app/.git", "app/src", "web/.git"] {
       std::fs::create_dir_all(code.join(x)).unwrap();
     }
+
     let path = |x: &str| code.join(x).to_string_lossy().to_string();
     let line = |n: u64, cwd: &str| {
       let cwd = serde_json::to_string(cwd).unwrap();
@@ -666,8 +668,7 @@ mod tests {
     let sessions = parse(std::slice::from_ref(&dir), None);
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(sessions.iter().all(|x| x.root_id == "s"));
-    // The directory of projects counts in the first project, then in the one before it; the agent
-    // in the first project.
+    // `~/Code` counts in the first project, then in the one before; the agent in the first one.
     let mut dirs: Vec<(String, bool, u64)> = sessions
       .iter()
       .map(|x| (x.workdir.clone(), x.is_main, total(std::slice::from_ref(x))))
@@ -765,8 +766,7 @@ mod tests {
         n - 1
       )
     };
-    // A launch's result logged before the session moved on, and one logged after it moved, the only
-    // line in its directory.
+    // Launches logged before a move and after one, the latter the only line in its directory.
     let lines = [
       prompt(0, "/a"),
       call(1, "/a"),

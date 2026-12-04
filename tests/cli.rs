@@ -305,6 +305,7 @@ fn follows_a_session_between_projects() {
   for x in ["app/.git", "app/src", "web/.git"] {
     std::fs::create_dir_all(code.join(x)).unwrap();
   }
+
   let path = |x: &str| match x {
     "" => code.to_string_lossy().to_string(),
     x => code.join(x).to_string_lossy().to_string(),
