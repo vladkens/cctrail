@@ -10,7 +10,7 @@ Name, merge and group projects from the interactive view instead of editing the 
   project, and one that renames or moves a project into a group.
 - The view writes the result into `~/.config/cctrail/config.toml`, keeping the file's existing
   entries and comments, and reloads.
-- Writing the config changes the scope rule in agents.md (cctrail writes only under `~/.cache`).
+- Writing the config changes the scope rule in AGENTS.md (cctrail writes only under `~/.cache`).
 
 ## Open questions
 

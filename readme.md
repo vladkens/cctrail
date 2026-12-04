@@ -209,7 +209,7 @@ models are listed below the report.
 
 ## 🤝 Contributing
 
-Pull requests are welcome, and so are your agents: point them at [agents.md](agents.md).
+Pull requests are welcome, and so are your agents: point them at [AGENTS.md](AGENTS.md).
 
 <details>
 <summary>Installing a branch</summary>
