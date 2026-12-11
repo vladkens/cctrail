@@ -241,7 +241,7 @@ pub fn stats_text(
     };
     vec![
       name,
-      x.sessions.to_string(),
+      x.sessions().to_string(),
       tokens(x.usage.total()),
       day(x.last),
       cost(x.cost),
@@ -469,7 +469,7 @@ pub fn model_json(x: &ModelSummary) -> Value {
 
 pub fn stat_json(x: &Stat) -> serde_json::Map<String, Value> {
   let value = json!({
-    "sessions": x.sessions,
+    "sessions": x.sessions(),
     "usage": usage_json(&x.usage),
     "cost_usd": cost_json(x.cost),
     "active_seconds": seconds_json(x.active),

@@ -199,7 +199,7 @@ impl Data {
       active: Some(x.active),
       tokens: x.usage.total(),
       cost: x.cost,
-      sessions: Some(x.sessions),
+      sessions: Some(x.sessions()),
       ..Default::default()
     };
     let mut rows: Vec<Row> =
@@ -603,7 +603,7 @@ impl Data {
         active: Some(active.get(x.name.as_str()).copied().unwrap_or(0) * MICROS),
         tokens: x.usage.total(),
         cost: x.cost,
-        sessions: Some(x.sessions),
+        sessions: Some(x.sessions()),
         ..Default::default()
       })
       .collect();

@@ -345,10 +345,6 @@ impl App {
       Col::PerHour | Col::PerMillion if self.tab != Tab::Models => Col::Time.sorted(),
       _ => sort,
     };
-    let mut row = row;
-    if sessions {
-      row.sessions = Some(parts[0].1.iter().filter_map(|x| x.sessions).sum());
-    }
     let project = self.tab == Tab::Projects;
     let paths = if project { self.data.paths(&row.key) } else { vec![] };
     let mut d = Detail { parts, paths, row, sort, sessions };
@@ -1397,7 +1393,6 @@ mod tests {
     assert_eq!(app.sel(), i);
     click(&mut app, rect.x, rect.bottom() - 1);
     let d = app.open.as_ref().unwrap();
-    assert_eq!(d.row.sessions, Some(d.rows().into_iter().filter_map(|x| x.sessions).sum()));
     assert_eq!(d.row.sessions, app.list[i].sessions);
     press(&mut app, KeyCode::Left);
     press(&mut app, KeyCode::Right);

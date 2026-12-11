@@ -296,6 +296,56 @@ fn reports_current_project() {
 }
 
 #[test]
+fn follows_a_session_between_projects() {
+  let dir = tmp("moves");
+  // macOS: the temp dir is behind a symlink. Windows: `canonicalize` gives a `\\?\` path.
+  let code =
+    if cfg!(windows) { dir.join("code") } else { dir.canonicalize().unwrap().join("code") };
+  // A directory of projects, which is no repository, and two repositories in it.
+  for x in ["app/.git", "app/src", "web/.git"] {
+    std::fs::create_dir_all(code.join(x)).unwrap();
+  }
+
+  let path = |x: &str| match x {
+    "" => code.to_string_lossy().to_string(),
+    x => code.join(x).to_string_lossy().to_string(),
+  };
+  let line = |n: u32, cwd: &str| {
+    let usage = json!({"input_tokens": 1 << n});
+    let message = json!({"id": format!("m{n}"), "model": "claude-sonnet-5", "usage": usage});
+    let ts = format!("2026-01-01T09:0{n}:00Z");
+    json!({"type": "assistant", "timestamp": ts, "cwd": cwd, "message": message}).to_string()
+  };
+  // From the directory of projects into `app` and its `src`, back there, then into `web`.
+  let dirs = ["", "app", "app/src", "", "web"];
+  let lines: Vec<String> = dirs.iter().enumerate().map(|(n, x)| line(n as u32, &path(x))).collect();
+  let logs = dir.join("claude/projects/p");
+  std::fs::create_dir_all(&logs).unwrap();
+  std::fs::write(logs.join("s.jsonl"), lines.join("\n")).unwrap();
+  let mut run = Run::new("missing", "missing");
+  run.claude = dir.join("claude");
+
+  let value = run.json(&["--by", "dir", "--json"]);
+  let mut groups: Vec<(String, &Value, &Value)> = value["groups"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|x| (x["workdir"].as_str().unwrap().to_string(), &x["sessions"], &x["usage"]["total"]))
+    .collect();
+  groups.sort_by(|a, b| a.0.cmp(&b.0));
+  let expected = [(path("app"), &json!(1), &json!(15)), (path("web"), &json!(1), &json!(16))];
+  assert_eq!(groups, expected, "{value}");
+  assert_eq!(value["total"]["sessions"], 1);
+
+  // In the repository's subdirectory, `here` reports the repository.
+  run.cwd = Some(code.join("app/src"));
+  let value = run.json(&["here", "--json"]);
+  std::fs::remove_dir_all(&dir).unwrap();
+  assert_eq!(value["project"], json!({"group": "@unmapped", "project": path("app")}));
+  assert_eq!(value["periods"][5]["usage"]["total"], 15);
+}
+
+#[test]
 fn rejects_reversed_date_range() {
   let out = Run::new("missing", "missing").exec(&[
     "days",
