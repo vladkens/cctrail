@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{
   AgentCall, Content, Obj, Replies, Text, Val, inherit_roots, jsonl, jsonl_files, own_words,
-  parse_ts,
+  parse_ts, root_of,
 };
 use crate::model::{Event, Provider, Session, Speed, Ts, Usage};
 use crate::swear::Dict;
@@ -22,6 +22,9 @@ struct Line {
   #[serde(rename = "type")]
   kind: Val,
   cwd: Val,
+  /// The branch checked out in `cwd`, `HEAD` outside a repository too.
+  #[serde(rename = "gitBranch")]
+  branch: Val,
   timestamp: Val,
   #[serde(rename = "requestId")]
   request: Val,
@@ -135,11 +138,21 @@ struct Fallback {
   dirs: usize,
 }
 
+/// A working directory a log moved to.
+#[derive(Clone)]
+struct Dir {
+  /// The index of its first event.
+  at: usize,
+  path: String,
+  /// Whether a branch was logged in it, so it was in a repository.
+  branch: bool,
+}
+
 struct Parsed {
   path: PathBuf,
   session: Session,
-  /// Each working directory the log moved to and the index of its first event.
-  dirs: Vec<(usize, String)>,
+  /// Each working directory the log moved to.
+  dirs: Vec<Dir>,
   calls: Vec<AgentCall>,
   fallbacks: Vec<Fallback>,
 }
@@ -221,68 +234,106 @@ pub fn parse(roots: &[PathBuf], swears: Option<&Dict>) -> Vec<Session> {
         stamps.extend(x.ts.map(|ts| (x.at, ts, x.dirs)));
         continue;
       }
+
       parents.insert(parsed.len(), parent);
       let mut session = Session::new(&x.id, false, "unknown", Provider::Claude);
       let usage = Some(x.usage);
       session.events.push(Event { ts: x.ts, usage, speed: x.speed, ..Default::default() });
       // The agent worked where its parent was when it returned.
       let dir = x.dirs.checked_sub(1).and_then(|i| parsed[parent].dirs.get(i));
-      let dirs = dir.map(|x| (0, x.1.clone())).into_iter().collect();
+      let dirs = dir.map(|x| Dir { at: 0, ..x.clone() }).into_iter().collect();
       let calls = vec![];
       parsed.push(Parsed { path: PathBuf::new(), session, dirs, calls, fallbacks: vec![] });
     }
+
     let x = &mut parsed[parent];
     for (at, ts, dirs) in stamps.into_iter().rev() {
       x.session.events.insert(at.min(x.session.events.len()), Event::activity(ts));
       // The directories logged after it start an event later.
-      x.dirs.iter_mut().skip(dirs).for_each(|d| d.0 += 1);
+      x.dirs.iter_mut().skip(dirs).for_each(|d| d.at += 1);
     }
   }
 
-  // An agent that logged no directory works in its main session's first project.
-  let (mut sessions, dirs): (Vec<Session>, Vec<_>) = parsed
-    .into_iter()
-    .map(|mut x| {
-      // A directory no event was logged in counts nowhere; events before the first are in it.
-      let n = x.session.events.len();
-      let ends: Vec<usize> = x.dirs.iter().skip(1).map(|d| d.0).chain([n]).collect();
-      let dirs = x.dirs.into_iter().zip(ends).enumerate();
-      let dirs = dirs.filter(|(i, (d, end))| *end > if *i == 0 { 0 } else { d.0 });
-      let dirs = project_dirs(&dirs.map(|x| x.1.0).collect::<Vec<_>>());
-      if let Some(d) = dirs.first() {
-        x.session.workdir = d.1.clone();
-      }
+  // A directory no event was logged in counts nowhere; events before the first are in it.
+  for x in &mut parsed {
+    let ends = x.dirs.iter().skip(1).map(|d| d.at).chain([x.session.events.len()]);
+    let ends: Vec<usize> = ends.collect();
+    let mut i = 0;
+    x.dirs.retain(|d| {
+      i += 1;
+      ends[i - 1] > if i == 1 { 0 } else { d.at }
+    });
+  }
 
-      (x.session, dirs)
-    })
-    .unzip();
+  // Main sessions first: their agents left in a directory of projects follow them.
+  let mains: HashMap<PathBuf, usize> = (0..parsed.len())
+    .filter(|&i| parsed[i].session.is_main)
+    .map(|i| (parsed[i].path.with_extension(""), i))
+    .collect();
+  let roots: Vec<usize> = (0..parsed.len())
+    .map(|i| root_of(i, &parents))
+    // An agent whose launch isn't logged is still beside its main session's log.
+    .map(|i| session_dir(&parsed[i].path).and_then(|x| mains.get(&x).copied()).unwrap_or(i))
+    .collect();
+
+  let mut order: Vec<usize> = (0..parsed.len()).collect();
+  order.sort_by_key(|&i| roots[i] != i);
+  let places = Places::new(&parsed);
+  let mut runs: Vec<Vec<Run>> = vec![vec![]; parsed.len()];
+  for i in order {
+    let main = (roots[i] != i).then(|| (&parsed[roots[i]], runs[roots[i]].as_slice()));
+    runs[i] = places.runs(&parsed[i], main);
+  }
+
+  // An agent that logged no directory works in its main session's first project.
+  let mut sessions: Vec<Session> = parsed.into_iter().map(|x| x.session).collect();
+  for (x, runs) in sessions.iter_mut().zip(&runs) {
+    if let Some(run) = runs.first() {
+      x.workdir = run.dir.clone();
+    }
+  }
+
   inherit_roots(&mut sessions, &parents);
   let mut sessions: Vec<Session> =
-    sessions.into_iter().zip(dirs).flat_map(|(x, dirs)| split_by_dir(x, &dirs)).collect();
+    sessions.into_iter().zip(runs).flat_map(|(x, runs)| split_by_dir(x, &runs)).collect();
   sessions.retain(|x| !x.events.is_empty());
+
+  for x in &mut sessions {
+    x.repo = places.gone.get(&x.workdir).cloned();
+  }
+
   sessions
 }
 
+/// A stretch of a log in one project, from the event `at` on.
+#[derive(Clone)]
+struct Run {
+  at: usize,
+  dir: String,
+}
+
 /// A session per project its log moved to: Claude Code's shell keeps a `cd`, each line its `cwd`.
-fn split_by_dir(mut session: Session, dirs: &[(usize, String)]) -> Vec<Session> {
-  if let [(_, dir)] = dirs {
-    session.workdir = dir.clone();
+fn split_by_dir(mut session: Session, runs: &[Run]) -> Vec<Session> {
+  if let [run] = runs {
+    session.workdir = run.dir.clone();
   }
 
-  if dirs.len() < 2 {
+  if runs.len() < 2 {
     return vec![session];
   }
 
-  let mut events = std::mem::take(&mut session.events).into_iter();
+  let mut events = std::mem::take(&mut session.events);
+  carry_model(&mut events, runs);
+  let mut events = events.into_iter();
   let mut out: Vec<Session> = vec![];
-  for (i, (at, dir)) in dirs.iter().enumerate() {
+  for (i, run) in runs.iter().enumerate() {
     // Events before the first logged directory are in it.
     let n =
-      dirs.get(i + 1).map_or(usize::MAX, |x| x.0).saturating_sub(if i == 0 { 0 } else { *at });
-    let i = match out.iter().position(|x| x.workdir == *dir) {
+      runs.get(i + 1).map_or(usize::MAX, |x| x.at).saturating_sub(if i == 0 { 0 } else { run.at });
+    let i = match out.iter().position(|x| x.workdir == run.dir) {
       Some(i) => i,
       None => {
-        out.push(Session { workdir: dir.clone(), ..session.clone() });
+        out.push(Session { workdir: run.dir.clone(), ..session.clone() });
         out.len() - 1
       }
     };
@@ -292,42 +343,85 @@ fn split_by_dir(mut session: Session, dirs: &[(usize, String)]) -> Vec<Session> 
   out
 }
 
-/// Each run's project: a directory of projects the log went down from takes the one before or
-/// after.
-fn project_dirs(dirs: &[(usize, String)]) -> Vec<(usize, String)> {
-  let below = |x: &str, dir: &str| {
-    let dir = dir.trim_end_matches(['/', '\\']);
-    x.len() > dir.len() + 1 && x.starts_with(dir) && x[dir.len()..].starts_with(['/', '\\'])
-  };
-  let mut holds: HashMap<&str, bool> = HashMap::new();
-  let mut out: Vec<(usize, &str, bool)> = vec![];
-  for (at, dir) in dirs {
-    let holds = *holds.entry(dir).or_insert_with(|| {
-      let holds = dirs.iter().any(|x| below(&x.1, dir)) && Path::new(dir).is_dir();
-      holds && crate::workdir::repository(dir).is_none()
-    });
-    out.push((*at, dir, holds));
-  }
-
-  let mut last = None;
-  for x in out.iter_mut() {
-    match (x.2, last) {
-      (true, Some(dir)) => (x.1, x.2) = (dir, false),
-      (true, None) => {}
-      (false, _) => last = Some(x.1),
+/// Names the model on each run's first stamp without one, the model that answered last (the first
+/// one before any answer): the run's time is that model's, though its answer is in another project.
+fn carry_model(events: &mut [Event], runs: &[Run]) {
+  let Some(mut last) = events.iter().position(|x| x.answered().is_some()) else { return };
+  let mut open = true;
+  for i in 0..events.len() {
+    open |= runs.iter().any(|x| x.at == i);
+    if events[i].answered().is_some() {
+      (last, open) = (i, false);
+    } else if open && events[i].model.is_none() {
+      let x = &events[last];
+      let (model, speed, effort) = (x.model.clone(), x.speed, x.effort.clone());
+      (events[i].model, events[i].speed, events[i].effort) = (model, speed, effort);
+      open = false;
     }
   }
+}
 
-  let mut next = None;
-  for x in out.iter_mut().rev() {
-    match (x.2, next) {
-      (true, Some(dir)) => x.1 = dir,
-      (true, None) => {}
-      (false, _) => next = Some(x.1),
+/// What the disk and the logs tell of the directories in them.
+struct Places {
+  /// The directories in a repository, on disk or deleted.
+  repos: HashSet<String>,
+  /// The deleted repository of a directory: the highest one up with a branch logged in it.
+  gone: HashMap<String, String>,
+}
+
+impl Places {
+  fn new(parsed: &[Parsed]) -> Self {
+    let mut dirs: HashMap<&str, bool> = HashMap::new();
+    for x in parsed.iter().flat_map(|x| &x.dirs) {
+      *dirs.entry(&x.path).or_default() |= x.branch;
     }
+
+    let deleted = |x: &str| dirs.get(x) == Some(&true) && !Path::new(x).exists();
+    let mut out = Self { repos: HashSet::new(), gone: HashMap::new() };
+    for dir in dirs.keys() {
+      if crate::workdir::repository(dir).is_none() {
+        let up = Path::new(dir).ancestors().filter_map(|x| x.to_str());
+        let Some(repo) = up.filter(|x| deleted(x)).last() else { continue };
+        out.gone.insert(dir.to_string(), repo.to_string());
+      }
+
+      out.repos.insert(dir.to_string());
+    }
+
+    out
   }
 
-  out.into_iter().map(|x| (x.0, x.1.to_string())).collect()
+  /// A log's runs by project. One in a directory of projects, which the log or its main session
+  /// left for a repository below, is in the project before or after it, or the main session's then.
+  fn runs(&self, x: &Parsed, main: Option<(&Parsed, &[Run])>) -> Vec<Run> {
+    let logged = || x.dirs.iter().chain(main.iter().flat_map(|x| &x.0.dirs));
+    let below = |x: &str, dir: &str| {
+      let dir = dir.trim_end_matches(['/', '\\']);
+      x.len() > dir.len() + 1 && x.starts_with(dir) && x[dir.len()..].starts_with(['/', '\\'])
+    };
+    let mut holds: HashMap<&str, bool> = HashMap::new();
+    for d in &x.dirs {
+      holds.entry(&d.path).or_insert_with(|| {
+        !self.repos.contains(&d.path)
+          && logged().any(|x| below(&x.path, &d.path) && self.repos.contains(&x.path))
+          && Path::new(&d.path).is_dir()
+      });
+    }
+
+    let main_project = |at: usize| {
+      let (main, runs) = main?;
+      let ts = x.session.events.get(at)?.ts?;
+      let last = main.session.events.iter().rposition(|e| e.ts.is_some_and(|x| x <= ts));
+      runs.iter().rfind(|x| x.at <= last.unwrap_or(0)).or(runs.first()).map(|x| x.dir.clone())
+    };
+    let known = |d: &&Dir| !holds[d.path.as_str()];
+    let project = |i: usize, d: &Dir| {
+      let near = x.dirs[..=i].iter().rfind(known).or_else(|| x.dirs[i..].iter().find(known));
+      near.map(|d| d.path.clone()).or_else(|| main_project(if i == 0 { 0 } else { d.at }))
+    };
+    let runs = x.dirs.iter().enumerate();
+    runs.map(|(i, d)| Run { at: d.at, dir: project(i, d).unwrap_or(d.path.clone()) }).collect()
+  }
 }
 
 fn parse_file(path: &Path, swears: Option<&Dict>) -> Parsed {
@@ -340,16 +434,19 @@ fn parse_file(path: &Path, swears: Option<&Dict>) -> Parsed {
   let swears = swears.filter(|_| !is_agent);
   let mut calls = vec![];
   let mut fallbacks = vec![];
-  let mut dirs: Vec<(usize, String)> = vec![];
+  let mut dirs: Vec<Dir> = vec![];
   let mut turns: HashMap<TurnKey, usize> = HashMap::new();
   let mut replies = Replies::default();
 
   jsonl(path, |line: Line, raw| {
-    if let Some(cwd) = line.cwd.str()
-      && dirs.last().is_none_or(|x| x.1 != cwd)
-    {
-      dirs.push((session.events.len(), cwd.to_string()));
+    if let Some(cwd) = line.cwd.str() {
+      let branch = line.branch.str().is_some_and(|x| !x.is_empty() && x != "HEAD");
+      match dirs.last_mut().filter(|x| x.path == cwd) {
+        Some(x) => x.branch |= branch,
+        None => dirs.push(Dir { at: session.events.len(), path: cwd.to_string(), branch }),
+      }
     }
+
     match line.kind.str() {
       Some("assistant") => {
         record_assistant(&mut session, &mut calls, &mut turns, &line);
@@ -677,6 +774,113 @@ mod tests {
     dirs.sort();
     let expected = [(path("app"), false, 32), (path("app"), true, 3), (path("app/src"), true, 12)];
     assert_eq!(dirs, [&expected[..], &[(path("web"), true, 16)]].concat());
+  }
+
+  /// A log line at a minute: a model's answer, or a prompt without one.
+  fn line(minute: u8, cwd: &str, branch: &str, model: Option<&str>) -> String {
+    let message = match model {
+      Some(x) => serde_json::json!({"id": minute, "model": x, "usage": {"input_tokens": 1}}),
+      None => serde_json::json!({"content": "go"}),
+    };
+
+    let kind = if model.is_some() { "assistant" } else { "user" };
+    let ts = format!("2026-01-01T00:{minute:02}:00Z");
+    serde_json::json!({"type": kind, "timestamp": ts, "cwd": cwd, "gitBranch": branch, "message": message})
+      .to_string()
+  }
+
+  /// The sessions of a main log `s` and its agent's, by directory.
+  fn logged(name: &str, main: &[String], agent: &[String]) -> Vec<Session> {
+    let dir = std::env::temp_dir().join(format!("cctrail-claude-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("s/subagents")).unwrap();
+    std::fs::write(dir.join("s.jsonl"), main.join("\n")).unwrap();
+    std::fs::write(dir.join("s/subagents/agent-x.jsonl"), agent.join("\n")).unwrap();
+    let mut sessions = parse(std::slice::from_ref(&dir), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    sessions.sort_by(|a, b| (&a.workdir, a.is_main).cmp(&(&b.workdir, b.is_main)));
+    sessions
+  }
+
+  fn dirs(sessions: &[Session]) -> Vec<(&str, bool, usize)> {
+    sessions.iter().map(|x| (x.workdir.as_str(), x.is_main, x.events.len())).collect()
+  }
+
+  #[test]
+  fn takes_an_agent_in_a_directory_of_projects_to_its_session() {
+    let base = std::env::temp_dir().join(format!("cctrail-agent-code-{}", std::process::id()));
+    for x in ["app/.git", "web/.git"] {
+      std::fs::create_dir_all(base.join(x)).unwrap();
+    }
+
+    let code = base.to_string_lossy().to_string();
+    let (app, web) = (format!("{code}/app"), format!("{code}/web"));
+    let x = Some("claude-opus-4-6");
+    let main = [line(0, &code, "HEAD", x), line(2, &app, "main", x), line(6, &web, "main", x)];
+    // Only the main log shows that `code` holds projects; the agent started while it was in `app`.
+    let agent = [line(3, &code, "HEAD", x), line(7, &code, "HEAD", x)];
+    let sessions = logged("agent-code", &main, &agent);
+    std::fs::remove_dir_all(&base).unwrap();
+    assert_eq!(dirs(&sessions), [(app.as_str(), false, 2), (&app, true, 2), (&web, true, 1)]);
+  }
+
+  #[test]
+  fn keeps_a_directory_without_repositories() {
+    let base = std::env::temp_dir().join(format!("cctrail-plain-{}", std::process::id()));
+    std::fs::create_dir_all(base.join("sub")).unwrap();
+    let notes = base.to_string_lossy().to_string();
+    let sub = format!("{notes}/sub");
+    let x = Some("claude-opus-4-6");
+    let main = [line(0, &notes, "HEAD", x), line(1, &notes, "HEAD", x), line(2, &sub, "HEAD", x)];
+    let sessions = logged("plain", &main, &[]);
+    std::fs::remove_dir_all(&base).unwrap();
+    assert_eq!(dirs(&sessions), [(notes.as_str(), true, 2), (&sub, true, 1)]);
+  }
+
+  #[test]
+  fn keeps_a_deleted_repository_whole() {
+    let base = std::env::temp_dir().join(format!("cctrail-deleted-{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    let code = base.to_string_lossy().to_string();
+    let (app, src, old) = (format!("{code}/app"), format!("{code}/app/src"), format!("{code}/old"));
+    let x = Some("claude-opus-4-6");
+    // `app` is gone and logged a branch, `old/sub` is gone from a directory that logged none.
+    let main = [
+      line(0, &code, "HEAD", x),
+      line(1, &app, "main", x),
+      line(2, &src, "main", x),
+      line(3, &old, "HEAD", x),
+      line(4, &format!("{old}/sub"), "HEAD", x),
+    ];
+
+    let mut sessions = logged("deleted", &main, &[]);
+    std::fs::remove_dir_all(&base).unwrap();
+    crate::workdir::fold_sessions(&mut sessions);
+    let sub = format!("{old}/sub");
+    let expected = [(app.as_str(), true, 2), (&app, true, 1), (&old, true, 1), (&sub, true, 1)];
+    assert_eq!(dirs(&sessions), expected);
+    assert_eq!(sessions[1].cwd, src);
+  }
+
+  #[test]
+  fn carries_the_model_into_the_next_project() {
+    let (a, b) = (Some("claude-opus-4-6"), Some("claude-sonnet-4-5"));
+    let main = [
+      line(0, "/a", "main", None),
+      line(1, "/b", "main", a),
+      line(2, "/c", "main", Some("<synthetic>")),
+      line(3, "/c", "main", None),
+      line(4, "/c", "main", b),
+      line(5, "/a", "main", None),
+      line(6, "/a", "main", None),
+    ];
+    let sessions = logged("carry", &main, &[]);
+    let models = |x: &Session| x.events.iter().map(|e| e.model.clone()).collect::<Vec<_>>();
+    let some = |x: &str| Some(x.to_string());
+    let (a, b) = (some("claude-opus-4-6"), some("claude-sonnet-4-5"));
+    assert_eq!(models(&sessions[0]), [a.clone(), b.clone(), None]);
+    assert_eq!(models(&sessions[2]), [some("<synthetic>"), a, b]);
+    // A stamp stays one: only answers are billed.
+    assert_eq!(crate::metrics::billable_events(&sessions).len(), 3);
   }
 
   #[test]

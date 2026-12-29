@@ -116,9 +116,10 @@ Every repository is a row, named by its directory. Agent worktrees count as thei
 paths (directories with the same name) count as the one used last. Temp directories, directories
 that hold other projects (`~/Code`) and clones Codex saw with different git remotes stay apart.
 
-A subdirectory counts in its repository, and a Claude Code session in every repository its shell
-moves to with `cd`. A directory of projects that is no repository (`~/Code`) is no project: a
-session started there counts in the projects it moves to, its time back there in the one before.
+A subdirectory counts in its repository, also after you delete it, and a Claude Code session in
+every repository its shell moves to with `cd`. A directory of repositories that is none itself
+(`~/Code`) is no project: a session started there counts in the projects it moves to, its time back
+there in the one before, and its agents there in the project it was in then.
 A session an agent runs in its Claude Code scratchpad (`claude -p`, `codex exec`) counts in the
 project the agent was in then; with `--provider codex` alone the agent's history isn't read for it.
 

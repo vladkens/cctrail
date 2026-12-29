@@ -12,6 +12,7 @@ use crate::config::{config_dir, home_dir};
 use crate::model::{Event, Prompt, Provider, Session, Speed, Usage};
 use crate::parser::{fx, history_roots, pi};
 use crate::swear::Dict;
+use crate::workdir::repository;
 
 /// The format of an export, in its `meta`: bumped when the tables change.
 const FORMAT_VERSION: &str = "1";
@@ -81,7 +82,10 @@ fn write(path: &Path, sessions: &[Session], home: Option<&str>) -> Result<()> {
   let mut event = tx.prepare(&format!("INSERT INTO events VALUES ({});", ["?"; 24].join(", ")))?;
 
   for s in sessions {
-    let (workdir, cwd) = (rebase(&s.workdir, home, Some("~")), rebase(&s.cwd, home, Some("~")));
+    // The repository beside the directory in it, as another disk can't tell it.
+    let repo = repository(&s.workdir).and_then(|x| x.to_str()).or(s.repo.as_deref());
+    let [workdir, cwd] =
+      [repo.unwrap_or(&s.workdir), &s.workdir].map(|x| rebase(x, home, Some("~")));
     let (harness, main) = (s.provider.name(), s.is_main);
     let row = session.insert(params![harness, s.id, s.root_id, main, workdir, cwd, s.remote])?;
 
@@ -201,6 +205,11 @@ fn session_from_row(row: &Row<'_>, provider: Provider, home: Option<&str>) -> Re
   let mut x = Session::new(&row.get::<_, String>("session_id")?, row.get("is_main")?, "", provider);
   (x.root_id, x.workdir, x.cwd, x.remote) =
     (row.get("root_id")?, path("workdir")?, path("cwd")?, row.get("remote")?);
+  // An older file's `cwd` tells nothing.
+  if x.cwd.strip_prefix(&x.workdir).is_some_and(|x| x.starts_with(['/', '\\'])) {
+    x.repo = Some(std::mem::replace(&mut x.workdir, x.cwd.clone()));
+  }
+
   Ok(x)
 }
 
@@ -346,8 +355,11 @@ mod tests {
 
       // Read back in another home: the same sessions, their paths there.
       let mut expected = sessions.clone();
-      let paths = expected.iter_mut().flat_map(|x| [&mut x.workdir, &mut x.cwd]);
-      paths.filter(|x| *x == "/repo").for_each(|x| *x = "/home/b".into());
+      for x in &mut expected {
+        x.workdir = if x.workdir == "/repo" { "/home/b".into() } else { x.workdir.clone() };
+        (x.cwd, x.repo) = (x.workdir.clone(), None);
+      }
+
       assert!(expected.iter().any(|x| x.workdir == "/home/b"));
       assert_eq!(
         format!("{:?}", read(&file, Some("/home/b"))?.1),
@@ -355,6 +367,30 @@ mod tests {
         "{set}"
       );
     }
+    Ok(())
+  }
+
+  #[test]
+  fn keeps_the_repository_of_a_directory() -> Result<()> {
+    let dir = tmp("repos");
+    std::fs::create_dir_all(dir.join("app/.git"))?;
+    std::fs::create_dir_all(dir.join("app/src"))?;
+    let path = |x: &str| dir.join(x).to_string_lossy().to_string();
+    let session = |x: &str, repo: Option<&str>| {
+      let mut x = Session::new(x, true, &path(x), Provider::Claude);
+      x.repo = repo.map(path);
+      x
+    };
+    let sessions = [session("app/src", None), session("old/src", Some("old")), session("x", None)];
+    write(&dir.join("export.db"), &sessions, None)?;
+
+    // On another machine neither repository is there.
+    std::fs::remove_dir_all(dir.join("app"))?;
+    let mut sessions = read(&dir.join("export.db"), None)?.1;
+    crate::workdir::fold_sessions(&mut sessions);
+    let dirs: Vec<_> = sessions.iter().map(|x| (x.workdir.clone(), x.cwd.clone())).collect();
+    let expected = [("app", "app/src"), ("old", "old/src"), ("x", "x")];
+    assert_eq!(dirs, expected.map(|x| (path(x.0), path(x.1))));
     Ok(())
   }
 

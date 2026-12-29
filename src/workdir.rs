@@ -73,10 +73,16 @@ impl Folds {
 pub fn fold_sessions(sessions: &mut [Session]) -> Folds {
   let mut folds = Folds::new(&homes());
   // Sessions share a few hundred directories: fold each directory once.
+  let known: HashMap<String, String> =
+    sessions.iter().filter_map(|x| Some((x.workdir.clone(), x.repo.clone()?))).collect();
   let mut cache: HashMap<String, String> = HashMap::new();
   for x in sessions.iter_mut() {
     x.cwd = x.workdir.clone();
-    x.workdir = cache.entry(x.cwd.clone()).or_insert_with(|| folds.worktree(&repo(&x.cwd))).clone();
+    let fold = || match repository(&x.cwd) {
+      Some(_) => folds.worktree(&repo(&x.cwd)),
+      None => folds.worktree(known.get(&x.cwd).unwrap_or(&x.cwd)),
+    };
+    x.workdir = cache.entry(x.cwd.clone()).or_insert_with(fold).clone();
   }
 
   adopt_scratchpads(sessions);
@@ -156,9 +162,17 @@ fn adopt_scratchpads(sessions: &mut [Session]) {
   }
 
   times.values_mut().for_each(|x| x.sort_unstable());
+  // An owner that worked only in a scratchpad itself passes on to its own owner.
+  let next: HashMap<&str, &str> = owned
+    .iter()
+    .map(|x| (sessions[x.0].root_id.as_str(), x.1.as_str()))
+    .filter(|x| x.0 != x.1)
+    .collect();
   let mut moves = vec![];
   for (i, owner, at) in &owned {
-    let Some(times) = times.get(owner.as_str()).filter(|x| !x.is_empty()) else { continue };
+    let up = std::iter::successors(Some(owner.as_str()), |x| next.get(x).copied());
+    // Bounded, as crafted logs can own each other.
+    let Some(times) = up.take(owned.len() + 1).find_map(|x| times.get(x)) else { continue };
     let before = times.partition_point(|x| at.is_some_and(|at| x.0 <= at));
     let j = times[before.saturating_sub(1)].1;
     moves.push((*i, sessions[j].workdir.clone(), sessions[j].cwd.clone()));
@@ -402,6 +416,27 @@ mod tests {
     assert_eq!(dirs[..6], expected);
     assert_eq!(dirs[6], "/tmp/claude-501/-code/11111111-2222-3333-4444-555555555555");
     assert_eq!(sessions[4].cwd, "/code/app");
+  }
+
+  #[test]
+  fn folds_a_scratchpad_run_of_a_scratchpad_run() {
+    let [a, b, c] = ["1", "2", "3"]
+      .map(|x| format!("{0}-{1}-{1}-{1}-{2}", x.repeat(8), x.repeat(4), x.repeat(12)));
+    let pad = |x: &str| format!("/tmp/claude-501/-code/{x}/scratchpad");
+    let session = |id: &str, dir: &str, ts: Ts| {
+      let mut x = Session::new(id, true, dir, Provider::Claude);
+      x.events.push(crate::model::Event::activity(ts));
+      x
+    };
+    let mut sessions =
+      [session(&a, "/code/app", 1), session(&b, &pad(&a), 2), session(&c, &pad(&b), 3)];
+    fold_sessions(&mut sessions);
+    assert!(sessions.iter().all(|x| x.workdir == "/code/app"));
+
+    // Two that own each other have no project.
+    let mut sessions = [session(&a, &pad(&b), 1), session(&b, &pad(&a), 2)];
+    fold_sessions(&mut sessions);
+    assert_eq!(sessions[0].cwd, pad(&b));
   }
 
   #[test]
