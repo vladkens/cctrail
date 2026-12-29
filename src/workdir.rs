@@ -172,7 +172,10 @@ fn adopt_scratchpads(sessions: &mut [Session]) {
   for (i, owner, at) in &owned {
     let up = std::iter::successors(Some(owner.as_str()), |x| next.get(x).copied());
     // Bounded, as crafted logs can own each other.
-    let Some(times) = up.take(owned.len() + 1).find_map(|x| times.get(x)) else { continue };
+    let Some(times) = up.take(owned.len() + 1).find_map(|x| times.get(x).filter(|x| !x.is_empty()))
+    else {
+      continue;
+    };
     let before = times.partition_point(|x| at.is_some_and(|at| x.0 <= at));
     let j = times[before.saturating_sub(1)].1;
     moves.push((*i, sessions[j].workdir.clone(), sessions[j].cwd.clone()));
@@ -437,6 +440,12 @@ mod tests {
     let mut sessions = [session(&a, &pad(&b), 1), session(&b, &pad(&a), 2)];
     fold_sessions(&mut sessions);
     assert_eq!(sessions[0].cwd, pad(&b));
+
+    // An owner whose times didn't parse tells no project.
+    let mut sessions = [session(&a, "/code/app", 1), session(&b, &pad(&a), 2)];
+    sessions[0].events[0].ts = None;
+    fold_sessions(&mut sessions);
+    assert_eq!(sessions[1].cwd, pad(&a));
   }
 
   #[test]
