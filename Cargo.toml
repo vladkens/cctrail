@@ -1,6 +1,6 @@
 [package]
 name = "cctrail"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 description = "Time, tokens and cost per project from local Claude Code and Codex history."
 authors = ["vladkens"]
@@ -13,18 +13,18 @@ keywords = ["claude-code", "codex", "token-usage", "time-tracking", "cli"]
 categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
-anyhow = "1.0.104"
-jiff = "0.2.38"
+anyhow = "1.0.105"
+jiff = "1.1.1"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 rayon = "1.12.0"
-rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
-toml = "1.1.8"
-ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+toml = "1.2.3"
+ureq = { version = "3.6.1", default-features = false, features = ["rustls"] }
 
 [target."cfg(unix)".dependencies]
-libc = "0.2.191"
+libc = "0.2.192"
 
 [profile.release]
 debug = 1

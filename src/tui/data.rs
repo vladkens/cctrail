@@ -864,7 +864,8 @@ pub mod tests {
     for d in 0..150 {
       let day = today.checked_sub(jiff::Span::new().days(d)).unwrap();
       let mut s = Session::new(&format!("s{d}"), true, &format!("{ROOT}/w/api"), Provider::Claude);
-      let start = day.at(10, 0, 0, 0).to_zoned(tz.clone()).unwrap().timestamp().as_microsecond();
+      let start =
+        day.at(10, 0, 0, 0).to_zoned_datetime(tz.clone()).unwrap().timestamp().as_microsecond();
       for k in 0..(d % 7 + 2) {
         s.events.push(Event {
           ts: Some(start + k * 60_000_000),
@@ -901,7 +902,7 @@ pub mod tests {
         let weight = *weight;
         for (i, (prov, model)) in models.iter().enumerate() {
           let mut s = Session::new(&format!("{dir}-{d}-{i}"), true, dir, *prov);
-          let start = day.at(9 + 3 * i as i8, 0, 0, 0).to_zoned(tz.clone()).unwrap();
+          let start = day.at(9 + 3 * i as i8, 0, 0, 0).to_zoned_datetime(tz.clone()).unwrap();
           for k in 0..weight * (i as i64 + d as i64) {
             let input = 1000 * weight as u64 * (i as u64 + 1);
             s.events.push(Event {
@@ -927,7 +928,7 @@ pub mod tests {
   /// `gpt` (Codex) 50, 10%; `tiny` 3, all; one to no known model.
   pub fn swearing() -> Data {
     let tz = jiff::tz::TimeZone::system();
-    let at = jiff::civil::date(2026, 1, 9).at(10, 0, 0, 0).to_zoned(tz).unwrap();
+    let at = jiff::civil::date(2026, 1, 9).at(10, 0, 0, 0).to_zoned_datetime(tz).unwrap();
     let at = at.timestamp().as_microsecond();
     // Each model's prompts and words in each; the first `any` of them swear, the first `directed`
     // at the model.
@@ -1089,7 +1090,7 @@ pub mod tests {
   /// without tokens being user activity.
   fn session(id: &str, events: &[(i64, Option<&str>, u64)]) -> Session {
     let tz = jiff::tz::TimeZone::system();
-    let start = jiff::civil::date(2026, 1, 7).at(0, 0, 0, 0).to_zoned(tz).unwrap();
+    let start = jiff::civil::date(2026, 1, 7).at(0, 0, 0, 0).to_zoned_datetime(tz).unwrap();
     let mut s = Session::new(id, true, &format!("{ROOT}/w/api"), Provider::Claude);
     for (min, model, tokens) in events {
       s.events.push(Event {

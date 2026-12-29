@@ -16,9 +16,11 @@ anthropic	claude-3-opus-20240229	2025-06-23	15	75	1.5	18.75
 anthropic	claude-3-sonnet-20240229	2025-06-05	3	15	0.3	0.3						
 anthropic	claude-fable-5	2026-06-09	10	50	1	12.5						
 anthropic	claude-fable-5-1	2026-09-01	10	50	0.25	12.5						
+anthropic	claude-fable-5-2	2026-11-09	8	40	0.2	10						2
 anthropic	claude-haiku-4-5	2025-10-24	1	5	0.1	1.25						
 anthropic	claude-haiku-4-5-20251001	2025-10-15	1	5	0.1	1.25						
 anthropic	claude-haiku-5-5	2026-10-07	0.1	0.5	0.01	0.125	100000	0.5	2.5	0.05	0.625	
+anthropic	claude-mythos-5-1	2026-10-24	10	50	0.25	12.5						
 anthropic	claude-opus-4-0	2025-10-24	15	75	1.5	18.75						
 anthropic	claude-opus-4-1	2025-10-24	15	75	1.5	18.75						
 anthropic	claude-opus-4-1-20250805	2025-08-05	15	75	1.5	18.75						
@@ -35,8 +37,10 @@ anthropic	claude-opus-4-7	2026-04-16	5	25	0.5	6.25
 anthropic	claude-opus-4-7	2026-05-12	5	25	0.5	6.25						6
 anthropic	claude-opus-4-7	2026-08-06	5	25	0.5	6.25						
 anthropic	claude-opus-4-8	2026-05-28	5	25	0.5	6.25						2
+anthropic	claude-opus-4-8	2026-12-01	5	25	0.5	6.25						
 anthropic	claude-opus-5	2026-07-24	5	25	0.5	6.25						2
 anthropic	claude-opus-5-5	2026-09-22	4	20	0.2	5						2
+anthropic	claude-opus-5-6	2026-12-21	4	20	0.2	5						
 anthropic	claude-sonnet-4-0	2025-10-24	3	15	0.3	3.75						
 anthropic	claude-sonnet-4-20250514	2025-06-04	3	15	3.75	0.3						
 anthropic	claude-sonnet-4-20250514	2025-06-23	3	15	0.3	3.75						
@@ -46,6 +50,9 @@ anthropic	claude-sonnet-4-6	2026-02-17	3	15	0.3	3.75	200000	6	22.5	0.6	7.5
 anthropic	claude-sonnet-4-6	2026-03-13	3	15	0.3	3.75						
 anthropic	claude-sonnet-5	2026-06-30	2	10	0.2	2.5						
 anthropic	claude-sonnet-5-5	2026-09-28	2	10	0.1	2.5						
+anthropic	claude-sonnet-5-6	2026-12-21	2	10	0.1	2.5						
+openai	chat-latest	2026-10-20	5	30	0.5							
+openai	chatgpt-image-latest	2026-11-12	5	10	1.25							
 openai	codex-mini-latest	2025-06-05	1.5	6	0.375							
 openai	gpt-3.5-turbo	2025-07-23	0.5	1.5	1.25							
 openai	gpt-3.5-turbo	2026-05-26	0.5	1.5	0							
@@ -55,7 +62,7 @@ openai	gpt-4-turbo	2025-06-05	10	30
 openai	gpt-4.1	2025-06-11	2	8	0.5							
 openai	gpt-4.1	2026-10-01	2	8	0.5							1.75
 openai	gpt-4.1-mini	2025-06-11	0.4	1.6	0.1							
-openai	gpt-4.1-mini	2026-10-01	0.4	1.6	0.1							1.7499999999999998
+openai	gpt-4.1-mini	2026-10-01	0.4	1.6	0.1							1.75
 openai	gpt-4.1-nano	2025-06-11	0.1	0.4	0.03							
 openai	gpt-4.1-nano	2026-05-26	0.1	0.4	0.025							
 openai	gpt-4.1-nano	2026-10-01	0.1	0.4	0.025							2
@@ -68,7 +75,10 @@ openai	gpt-4o-2024-08-06	2025-09-25	2.5	10	1.25
 openai	gpt-4o-2024-11-20	2025-09-25	2.5	10	1.25							
 openai	gpt-4o-mini	2025-06-05	0.15	0.6	0.08							
 openai	gpt-4o-mini	2026-05-26	0.15	0.6	0.075							
-openai	gpt-4o-mini	2026-10-01	0.15	0.6	0.075							1.6666666666666667
+openai	gpt-4o-mini	2026-10-01	0.15	0.6	0.075							1.6666666667
+openai	gpt-4o-mini-transcribe	2026-10-20	1.25	5								
+openai	gpt-4o-transcribe	2026-10-20	2.5	10								
+openai	gpt-4o-transcribe-diarize	2026-10-20	2.5	10								
 openai	gpt-5	2025-08-07	1.25	10	0.13							
 openai	gpt-5	2026-01-20	1.25	10	0.125							
 openai	gpt-5	2026-10-01	1.25	10	0.125							2
@@ -81,6 +91,7 @@ openai	gpt-5-mini	2026-10-01	0.25	2	0.025							1.8
 openai	gpt-5-nano	2025-08-07	0.05	0.4	0.01							
 openai	gpt-5-nano	2026-01-20	0.05	0.4	0.005							
 openai	gpt-5-pro	2025-10-26	15	120								
+openai	gpt-5-search-api	2026-10-20	1.25	10	0.125							
 openai	gpt-5.1	2025-11-13	1.25	10	0.13							
 openai	gpt-5.1	2026-05-26	1.25	10	0.125							
 openai	gpt-5.1	2026-10-01	1.25	10	0.125							2
@@ -111,20 +122,48 @@ openai	gpt-5.5	2026-05-11	5	30	0.5		272000	10	45	1		2.5
 openai	gpt-5.5-pro	2026-04-27	30	180			272000	60	270			
 openai	gpt-5.6	2026-07-09	5	30	0.5	6.25	272000	10	45	1	12.5	2
 openai	gpt-5.6	2026-08-25	4	20	0.4	5	272000	8	30	0.8	10	2
+openai	gpt-5.6	2026-12-01	5	30	0.5	6.25	272000	10	45	1	12.5	2
+openai	gpt-5.6-cyber	2026-10-20	12.5	75	1.25	15.625						
 openai	gpt-5.6-luna	2026-07-09	1	6	0.1	1.25	272000	2	9	0.2	2.5	2
 openai	gpt-5.6-luna	2026-07-31	0.2	1.2	0.02	0.25	272000	0.4	1.8	0.04	0.5	2
 openai	gpt-5.6-sol	2026-07-09	5	30	0.5	6.25	272000	10	45	1	12.5	2
 openai	gpt-5.6-sol	2026-08-25	4	20	0.4	5	272000	8	30	0.8	10	2
+openai	gpt-5.6-sol	2026-12-01	5	30	0.5	6.25	272000	10	45	1	12.5	2
 openai	gpt-5.6-terra	2026-07-09	2.5	15	0.25	3.125	272000	5	22.5	0.5	6.25	2
 openai	gpt-5.6-terra	2026-07-31	2	12	0.2	2.5	272000	4	18	0.4	5	2
 openai	gpt-6-astra	2026-09-04	10	50	1	12.5	272000	20	75	2	25	2
+openai	gpt-6-astra-healthcare	2026-11-25	10	50	1		272000	20	75	2		2
+openai	gpt-6-cyber	2026-11-14	20	100	2	25	272000	40	150	4		
+openai	gpt-6-cyber	2026-12-03	20	100	2	25	272000	40	150	4	50	
 openai	gpt-6-luna	2026-09-22	0.1	0.5	0.01	0.125	272000	0.2	0.75	0.02	0.25	2
+openai	gpt-6-luna-healthcare	2026-12-12	0.1	0.5	0.01	0.125	272000	0.2	0.75	0.02	0.25	2
 openai	gpt-6-sol	2026-09-22	2	10	0.2	2.5	272000	4	15	0.4	5	2
 openai	gpt-6.1-sol	2026-09-29	2	10	0.1	2.5	272000	4	15	0.2	5	2
+openai	gpt-6.1-sol-healthcare	2026-11-25	2	10	0.1		272000	4	15	0.2		2
+openai	gpt-6.1-terra	2026-10-26	1	5	0.05	1.25	272000	2	7.5	0.1	2.5	2
+openai	gpt-6.1-terra-healthcare	2026-12-12	1	5	0.05	1.25	272000	2	7.5	0.1	2.5	2
+openai	gpt-6.2-astra	2026-11-17	8	40	0.4	10	272000	16	60	0.8	20	2
+openai	gpt-6.2-astra-healthcare	2026-11-25	8	40	0.4	10	272000	16	60	0.8	20	2
+openai	gpt-6.2-sol	2026-11-17	2	10	0.1	2.5	272000	4	15	0.2	5	2
+openai	gpt-6.2-sol-healthcare	2026-11-25	2	10	0.1	2.5	272000	4	15	0.2	5	2
+openai	gpt-6.3-astra	2026-12-11	8	40	0.4	10	272000	16	60	0.8	20	2
+openai	gpt-6.3-astra-healthcare	2026-12-12	8	40	0.4	10	272000	16	60	0.8	20	2
+openai	gpt-audio	2026-10-20	2.5	10								
+openai	gpt-audio-1.5	2026-10-20	2.5	10								
+openai	gpt-audio-mini	2026-10-20	0.6	2.4								
 openai	gpt-daybreak-blue-latest	2026-09-28	4	20	0.4	5	272000	8	30	0.8	10	
+openai	gpt-daybreak-blue-latest	2026-12-01	5	30	0.5	6.25	272000	10	45	1	12.5	
 openai	gpt-daybreak-red-latest	2026-09-28	12.5	75	1.25	15.625						
+openai	gpt-image-1.5	2026-11-12	5	10	1.25							
 openai	gpt-image-2	2026-06-18	5	30	1.25							
+openai	gpt-image-2.5-flare	2026-10-20	5	30	1.25							
+openai	gpt-image-2.5-sunburst	2026-10-20	5	30	1.25							
+openai	gpt-realtime	2026-10-20	4	16	0.4							
+openai	gpt-realtime-1.5	2026-10-20	4	16	0.4							
+openai	gpt-realtime-2	2026-10-20	4	24	0.4							
 openai	gpt-realtime-2.1	2026-07-10	4	24	0.4							
+openai	gpt-realtime-2.1-mini	2026-10-20	0.6	2.4	0.06							
+openai	gpt-realtime-mini	2026-10-20	0.6	2.4	0.06							
 openai	o1	2025-06-11	15	60	7.5							
 openai	o1-mini	2025-06-05	1.1	4.4	0.55							
 openai	o1-preview	2025-06-05	15	60	7.5							
@@ -136,8 +175,9 @@ openai	o3-mini	2025-06-11	1.1	4.4	0.55
 openai	o3-pro	2025-06-11	20	80								
 openai	o4-mini	2025-06-11	1.1	4.4	0.28							
 openai	o4-mini	2026-05-26	1.1	4.4	0.275							
-openai	o4-mini	2026-10-01	1.1	4.4	0.275							1.8181818181818181
+openai	o4-mini	2026-10-01	1.1	4.4	0.275							1.8181818182
 openai	o4-mini-deep-research	2025-06-26	2	8	0.5							
+openai	omni-moderation-latest	2026-10-20	0	0								
 openai	text-embedding-3-large	2025-10-22	0.13	0								
 openai	text-embedding-3-small	2025-10-22	0.02	0								
 openai	text-embedding-ada-002	2025-10-22	0.1	0								

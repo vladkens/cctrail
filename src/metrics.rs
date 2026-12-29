@@ -123,7 +123,7 @@ pub struct DateRange {
 impl DateRange {
   pub fn resolve(period: Option<Period>, since: Option<Date>, until: Option<Date>) -> Self {
     let Some(period) = period else { return Self { since, until } };
-    let today = Timestamp::now().to_zoned(TZ.clone()).date();
+    let today = Timestamp::now().to_zoned_datetime(TZ.clone()).date();
     Self::of(period, today)
   }
 

@@ -1641,8 +1641,9 @@ mod tests {
     // Usage one day, only user activity the next: the projects count both windows, the days
     // the first only, and the timeline's total is its days'.
     let tz = jiff::tz::TimeZone::system();
-    let at =
-      |day: i8| jiff::civil::date(2026, 1, day).at(10, 0, 0, 0).to_zoned(tz.clone()).unwrap();
+    let at = |day: i8| {
+      jiff::civil::date(2026, 1, day).at(10, 0, 0, 0).to_zoned_datetime(tz.clone()).unwrap()
+    };
     let dir = format!("{}/w/api", data::tests::ROOT);
     let mut s = crate::model::Session::new("s", true, &dir, Provider::Claude);
     let usage = Some(crate::model::Usage { input: 10, ..Default::default() });
@@ -1714,7 +1715,8 @@ mod tests {
         &format!("{}{dir}", data::tests::ROOT),
         Provider::Claude,
       );
-      let start = day.at(10, 0, 0, 0).to_zoned(tz.clone()).unwrap().timestamp().as_microsecond();
+      let start =
+        day.at(10, 0, 0, 0).to_zoned_datetime(tz.clone()).unwrap().timestamp().as_microsecond();
       for k in 0..minutes {
         let usage = Some(crate::model::Usage { input: 10, ..Default::default() });
         let (ts, model) = (Some(start + k * 60_000_000), Some("a".to_string()));
