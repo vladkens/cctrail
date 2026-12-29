@@ -1,3 +1,21 @@
+## v0.5.0 – 2026-12-29
+
+### Features
+
+- Added a model's weeks (days for shorter periods) to the interactive view: open a model to see how its use changed (#21)
+- Added cost per active hour and per million tokens to the timeline (#21)
+
+### Fixes
+
+- Fixed models released since late October, such as Claude Opus 5.6 and GPT-6.3 Astra, having no price, and later price changes being missed (#26)
+- Fixed a Claude Code session counting only in the directory it started in: its time, tokens and cost now go to each project it moved to (#24)
+- Fixed subdirectories of a repository shown as projects of their own, also after the repository is deleted (#24, #25)
+- Fixed sessions that agents run in temporary directories shown apart from the project they were started for (#25)
+
+**Full Changelog**: https://github.com/vladkens/cctrail/compare/v0.4.0...v0.5.0
+
+---
+
 ## v0.4.0 – 2026-10-18
 
 ### Features

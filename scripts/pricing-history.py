@@ -40,10 +40,56 @@ COLUMNS = (
 )
 
 
+def num(x: object) -> float | None:
+    return float(x) if isinstance(x, int | float) and not isinstance(x, bool) else None
+
+
+def flat_cost(data: dict) -> dict:
+    """A `schema = 2` file (since 2026-10-19) in the older layout that `price_of` reads."""
+    cost = data.get("cost") or {}
+    text = cost.get("text") or {}
+
+    def prices(input: dict, output: dict) -> dict:
+        cache = input.get("cache") or {}
+        write = cache.get("write")
+        if isinstance(write, dict):  # by lifetime: the shortest one is the default
+            write = write.get("5m", write.get("30m"))
+        res = {"input": input.get("price"), "output": output.get("price")}
+        return {**res, "cache_read": cache.get("read"), "cache_write": write}
+
+    sides = text.get("input") or {}, text.get("output") or {}
+    if any(x.get("unit") for x in sides):  # priced by characters, not tokens
+        return {}
+
+    tiers: dict[int, list[dict]] = {}
+    for i, side in enumerate(sides):
+        for x in side.get("overrides") or []:
+            when = x.get("when") or {}
+            if list(when) == ["context"] and "gt" in when["context"]:
+                tiers.setdefault(when["context"]["gt"], [{}, {}])[i] = x
+    res = {"cost": prices(*sides)}
+    res["cost"]["tiers"] = [{"tier": {"size": k}, **prices(*v)} for k, v in sorted(tiers.items())]
+
+    # Fast mode is a service tier: OpenAI's is `priority`, Anthropic's is `fast`.
+    if (mode := data.get("experimental", {}).get("modes", {}).get("fast")) is not None:
+        name = mode.get("service_tier") or mode.get("body", {}).get("service_tier") or "fast"
+        if fast := mode.get("cost", {}).get("text"):
+            cost_of_fast = prices(fast.get("input") or {}, fast.get("output") or {})
+            res["experimental"] = {"modes": {"fast": {"cost": cost_of_fast}}}
+        for x in cost.get("multipliers") or []:
+            if x.get("when") == {"service_tier": {"equals": name}}:
+                factor = x.get("factor")
+                res["fast_multiplier"] = factor.get("text") if isinstance(factor, dict) else factor
+    return res
+
+
 def price_of(data: dict) -> dict | None:
     """The catalog entry for one model file, or None when it has no usable price."""
+    if (schema := data.get("schema", 1)) not in (1, 2):
+        sys.exit(f"models.dev has a new layout, schema {schema}: teach it to price_of")
+    if data.get("schema") == 2:
+        data = flat_cost(data)
     cost = data.get("cost")
-    num = lambda x: float(x) if isinstance(x, int | float) and not isinstance(x, bool) else None
     if (
         not isinstance(cost, dict)
         or num(cost.get("input")) is None
@@ -82,7 +128,9 @@ def price_of(data: dict) -> dict | None:
     fast = data.get("experimental", {}).get("modes", {}).get("fast", {}).get("cost")
     fast_input = num(fast.get("input")) if isinstance(fast, dict) else None
     if fast_input is not None and price["input"]:
-        price["fast_multiplier"] = fast_input / price["input"]
+        price["fast_multiplier"] = round(fast_input / price["input"], 10)
+    if (x := num(data.get("fast_multiplier"))) is not None:
+        price["fast_multiplier"] = round(x, 10)
     return price
 
 
@@ -275,6 +323,46 @@ def test() -> None:
         **long,
     }
     assert price_of({"cost": {"output": 1}}) is None
+
+    # `schema = 2`: the same price in the new layout is the same entry, so no new period starts.
+    data = tomllib.loads("""
+        schema = 2
+        [cost.text.input]
+        price = 2
+        cache = { read = 0.2, write = { "30m" = 2.5, "12h" = 5 } }
+        [[cost.text.input.overrides]]
+        when = { context = { gt = 272_000 } }
+        price = 4
+        [cost.text.output]
+        price = 8
+        [[cost.text.output.overrides]]
+        when = { context = { gt = 272_000 } }
+        price = 12
+        [[cost.multipliers]]
+        when = { service_tier = { equals = "flex" } }
+        factor = { text = 0.5 }
+        [[cost.multipliers]]
+        when = { service_tier = { equals = "priority" } }
+        factor = { text = 2 }
+        [experimental.modes.fast]
+        service_tier = "priority"
+    """)
+    assert price_of(data) == {
+        "input": 2.0,
+        "output": 8.0,
+        "cache_read": 0.2,
+        "cache_write": 2.5,
+        "long_context_threshold": 272_000,
+        "long_context_input": 4.0,
+        "long_context_output": 12.0,
+        "fast_multiplier": 2.0,
+    }
+    # Some files kept a price of their own for fast mode instead of a multiplier.
+    del data["cost"]["multipliers"]
+    data["experimental"]["modes"]["fast"]["cost"] = {"text": {"input": {"price": 3}}}
+    assert price_of(data)["fast_multiplier"] == 1.5
+    data["cost"] = {"text": {"input": {"price": 1, "unit": "character"}, "output": {"price": 0}}}
+    assert price_of(data) is None
 
     # The TSV: a header, rows sorted by provider, model and date, empty cells for missing prices.
     catalog = {

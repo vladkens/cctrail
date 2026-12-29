@@ -275,7 +275,7 @@ pub fn parse_ts(value: &Val) -> Option<Ts> {
     return Some(x.as_microsecond());
   }
   let dt = s.parse::<jiff::civil::DateTime>().ok()?;
-  dt.to_zoned(jiff::tz::TimeZone::UTC).ok().map(|x| x.timestamp().as_microsecond())
+  dt.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok().map(|x| x.timestamp().as_microsecond())
 }
 
 /// Python's `str.isspace` for one character.
