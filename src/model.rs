@@ -152,6 +152,13 @@ impl Event {
   pub fn active(&self) -> bool {
     !self.failed && !self.background
   }
+
+  /// The model an event's time goes to: none for a failed response, which answered nothing, for
+  /// cache warming, which ran unattended, or for Claude Code's own messages (an interruption, an
+  /// error), which name the model `<synthetic>`; their time stays with the model before.
+  pub fn answered(&self) -> Option<&str> {
+    self.model.as_deref().filter(|x| self.active() && *x != "<synthetic>")
+  }
 }
 
 #[derive(Clone, Debug)]
@@ -164,6 +171,8 @@ pub struct Session {
   pub workdir: String,
   /// The working directory as logged.
   pub cwd: String,
+  /// The repository `workdir` is in when this disk may not tell: deleted, or another machine's.
+  pub repo: Option<String>,
   /// The git remote Codex logged for the working directory, normalized; Claude logs none.
   pub remote: Option<String>,
   pub provider: Provider,
@@ -178,6 +187,7 @@ impl Session {
       is_main,
       workdir: workdir.to_string(),
       cwd: workdir.to_string(),
+      repo: None,
       remote: None,
       provider,
       events: vec![],

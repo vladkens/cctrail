@@ -1,9 +1,9 @@
 // Copyright (c) vladkens | MIT License | https://github.com/vladkens/cctrail
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-use crate::model::{Session, Ts};
+use crate::model::{Provider, Session, Ts};
 
 /// Folds agent worktrees into their repository by path alone, so it works for deleted ones too,
 /// and clones of a repository (directories of the same name) into the one used last.
@@ -73,11 +73,19 @@ impl Folds {
 pub fn fold_sessions(sessions: &mut [Session]) -> Folds {
   let mut folds = Folds::new(&homes());
   // Sessions share a few hundred directories: fold each directory once.
+  let known: HashMap<String, String> =
+    sessions.iter().filter_map(|x| Some((x.workdir.clone(), x.repo.clone()?))).collect();
   let mut cache: HashMap<String, String> = HashMap::new();
   for x in sessions.iter_mut() {
     x.cwd = x.workdir.clone();
-    x.workdir = cache.entry(x.cwd.clone()).or_insert_with(|| folds.worktree(&repo(&x.cwd))).clone();
+    let fold = || match repository(&x.cwd) {
+      Some(_) => folds.worktree(&repo(&x.cwd)),
+      None => folds.worktree(known.get(&x.cwd).unwrap_or(&x.cwd)),
+    };
+    x.workdir = cache.entry(x.cwd.clone()).or_insert_with(fold).clone();
   }
+
+  adopt_scratchpads(sessions);
 
   // One entry per directory however it was spelled (`same_path`), shown as its latest spelling.
   let mut seen: HashMap<String, Dir> = HashMap::new();
@@ -130,6 +138,61 @@ pub fn repository(dir: &str) -> Option<&Path> {
   }
 
   None
+}
+
+/// A session run in a Claude Code scratchpad (`claude -p`, `codex exec` an agent started there)
+/// takes the directories of the session owning it, where that one was when it started.
+fn adopt_scratchpads(sessions: &mut [Session]) {
+  let first = |x: &Session| x.events.iter().filter_map(|e| e.ts).min();
+  let owned: Vec<(usize, String, Option<Ts>)> = sessions
+    .iter()
+    .enumerate()
+    .filter_map(|(i, x)| Some((i, scratchpad_owner(&x.cwd)?.to_string(), first(x))))
+    .collect();
+  let owners: HashSet<&str> = owned.iter().map(|x| x.1.as_str()).collect();
+
+  // Each owner's sessions by their events, in time order.
+  let mut times: HashMap<&str, Vec<(Ts, usize)>> = HashMap::new();
+  for (i, x) in sessions.iter().enumerate() {
+    let owner = x.provider == Provider::Claude && owners.contains(x.root_id.as_str());
+    if owner && scratchpad_owner(&x.cwd).is_none() {
+      let stamps = x.events.iter().filter_map(|e| e.ts).map(|ts| (ts, i));
+      times.entry(&x.root_id).or_default().extend(stamps);
+    }
+  }
+
+  times.values_mut().for_each(|x| x.sort_unstable());
+  // An owner that worked only in a scratchpad itself passes on to its own owner.
+  let next: HashMap<&str, &str> = owned
+    .iter()
+    .map(|x| (sessions[x.0].root_id.as_str(), x.1.as_str()))
+    .filter(|x| x.0 != x.1)
+    .collect();
+  let mut moves = vec![];
+  for (i, owner, at) in &owned {
+    let up = std::iter::successors(Some(owner.as_str()), |x| next.get(x).copied());
+    // Bounded, as crafted logs can own each other.
+    let Some(times) = up.take(owned.len() + 1).find_map(|x| times.get(x).filter(|x| !x.is_empty()))
+    else {
+      continue;
+    };
+    let before = times.partition_point(|x| at.is_some_and(|at| x.0 <= at));
+    let j = times[before.saturating_sub(1)].1;
+    moves.push((*i, sessions[j].workdir.clone(), sessions[j].cwd.clone()));
+  }
+
+  for (i, workdir, cwd) in moves {
+    (sessions[i].workdir, sessions[i].cwd) = (workdir, cwd);
+  }
+}
+
+/// The session id in a Claude Code scratchpad's path: `<tmp>/claude-<uid>/<project>/<session>/…`.
+fn scratchpad_owner(dir: &str) -> Option<&str> {
+  let mut segs = dir.split(['/', '\\']);
+  let uid = |x: &str| x.strip_prefix("claude-").is_some_and(|x| x.parse::<u32>().is_ok());
+  segs.find(|x| uid(x))?;
+  segs.next()?;
+  segs.next().filter(|x| x.len() == 36 && x.split('-').map(str::len).eq([8, 4, 4, 4, 12]))
 }
 
 /// A repository directory as the sessions saw it.
@@ -307,6 +370,82 @@ mod tests {
     }
 
     std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn reads_the_owner_of_a_scratchpad() {
+    let id = "05d04dcd-2560-4e52-bcf9-c2eb8598f0c5";
+    let cases = [
+      (format!("/private/tmp/claude-501/-Users-me-Code/{id}/scratchpad/x"), Some(id)),
+      (format!("/tmp/claude-1000/-home-me/{id}"), Some(id)),
+      (format!("/tmp/claude-me/-home-me/{id}/scratchpad"), None),
+      ("/tmp/claude-501/-home-me/not-a-session/scratchpad".into(), None),
+      (format!("/home/me/Code/{id}"), None),
+    ];
+    for (dir, owner) in &cases {
+      assert_eq!(scratchpad_owner(dir), *owner, "{dir}");
+    }
+  }
+
+  #[test]
+  fn folds_scratchpad_sessions_into_their_owner() {
+    let owner = "05d04dcd-2560-4e52-bcf9-c2eb8598f0c5";
+    let pad = format!("/tmp/claude-501/-code/{owner}/scratchpad");
+    let session = |id: &str, dir: &str, provider, ts: Ts| {
+      let mut x = Session::new(id, true, dir, provider);
+      x.events.push(crate::model::Event::activity(ts));
+      x
+    };
+    let mut sessions = [
+      // The owner moved from `app` to `web`, and once into its own scratchpad.
+      session(owner, "/code/app", Provider::Claude, 10),
+      session(owner, "/code/web", Provider::Claude, 100),
+      session(owner, &pad, Provider::Claude, 120),
+      // Runs it started there, before, between and after its moves.
+      session("a", &format!("{pad}/x"), Provider::Codex, 5),
+      session("b", &format!("{pad}/y"), Provider::Claude, 50),
+      session("c", &pad, Provider::Codex, 150),
+      // A scratchpad of a session that isn't in the history.
+      session(
+        "d",
+        "/tmp/claude-501/-code/11111111-2222-3333-4444-555555555555",
+        Provider::Codex,
+        50,
+      ),
+    ];
+    fold_sessions(&mut sessions);
+    let dirs: Vec<&str> = sessions.iter().map(|x| x.workdir.as_str()).collect();
+    let expected = ["/code/app", "/code/web", "/code/web", "/code/app", "/code/app", "/code/web"];
+    assert_eq!(dirs[..6], expected);
+    assert_eq!(dirs[6], "/tmp/claude-501/-code/11111111-2222-3333-4444-555555555555");
+    assert_eq!(sessions[4].cwd, "/code/app");
+  }
+
+  #[test]
+  fn folds_a_scratchpad_run_of_a_scratchpad_run() {
+    let [a, b, c] = ["1", "2", "3"]
+      .map(|x| format!("{0}-{1}-{1}-{1}-{2}", x.repeat(8), x.repeat(4), x.repeat(12)));
+    let pad = |x: &str| format!("/tmp/claude-501/-code/{x}/scratchpad");
+    let session = |id: &str, dir: &str, ts: Ts| {
+      let mut x = Session::new(id, true, dir, Provider::Claude);
+      x.events.push(crate::model::Event::activity(ts));
+      x
+    };
+    let mut sessions =
+      [session(&a, "/code/app", 1), session(&b, &pad(&a), 2), session(&c, &pad(&b), 3)];
+    fold_sessions(&mut sessions);
+    assert!(sessions.iter().all(|x| x.workdir == "/code/app"));
+
+    // Two that own each other have no project.
+    let mut sessions = [session(&a, &pad(&b), 1), session(&b, &pad(&a), 2)];
+    fold_sessions(&mut sessions);
+    assert_eq!(sessions[0].cwd, pad(&b));
+
+    // An owner whose times didn't parse tells no project.
+    let mut sessions = [session(&a, "/code/app", 1), session(&b, &pad(&a), 2)];
+    sessions[0].events[0].ts = None;
+    fold_sessions(&mut sessions);
+    assert_eq!(sessions[1].cwd, pad(&a));
   }
 
   #[test]

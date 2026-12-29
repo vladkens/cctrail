@@ -350,8 +350,9 @@ impl Data {
       }
       let part = |e: &Event| {
         let effort = e.effort.as_deref().unwrap_or(UNKNOWN);
-        named(e).map(|m| format!("{}\0{effort}\0{m}", is_fast(e)))
+        e.answered().map(|m| format!("{}\0{effort}\0{m}", is_fast(e)))
       };
+
       // A session that names no model is the unknown one, as its usage is.
       let unknown = || format!("false\0{UNKNOWN}\0{UNKNOWN}");
       let mut last = s.events.iter().find_map(part).unwrap_or_else(unknown);
@@ -532,13 +533,14 @@ impl Data {
       row.cost += pricing::cost(s.provider, e);
       row.unpriced |= !pricing::priced(s.provider, e);
     }
+
     // Activity stamps, as the timeline counts them, to the harness and model of the session's
     // last response, as in `model_times`, folded into the model's name after; the windows cut at
     // midnight, so a day gets the part of a window from the day before.
     let counted = self.counted(span, prov);
     let mut stamps: HashMap<String, Vec<Ts>> = HashMap::new();
     for s in self.sessions.iter().filter(|s| prov.is_none_or(|p| s.provider == p)) {
-      let key = |e: &Event| named(e).map(|m| format!("{}\0{m}", s.provider.name()));
+      let key = |e: &Event| e.answered().map(|m| format!("{}\0{m}", s.provider.name()));
       let unknown = || format!("{}\0{UNKNOWN}", s.provider.name());
       let mut last = s.events.iter().find_map(key).unwrap_or_else(unknown);
       for e in &s.events {
@@ -783,13 +785,6 @@ fn is_fast(e: &Event) -> bool {
 
 fn model(e: &Event) -> &str {
   e.model.as_deref().unwrap_or(UNKNOWN)
-}
-
-/// The model an event's time goes to: none for a failed response, which answered nothing, for
-/// cache warming, which ran unattended, or for Claude Code's own messages (an interruption, an
-/// error), which name the model `<synthetic>`; their time stays with the model before.
-fn named(e: &Event) -> Option<&str> {
-  e.model.as_deref().filter(|x| e.active() && *x != "<synthetic>")
 }
 
 /// A model's row: its name without a date at the end (`claude-sonnet-4-5-20250929`), so one

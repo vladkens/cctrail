@@ -93,16 +93,24 @@ impl AgentCall {
 /// Gives every session the id and working directory of the main session at the top of its parents.
 pub fn inherit_roots(sessions: &mut [Session], parents: &HashMap<usize, usize>) {
   for child in 0..sessions.len() {
-    let mut root = child;
-    for _ in 0..sessions.len() {
-      match parents.get(&root) {
-        Some(x) => root = *x,
-        None => break,
-      }
-    }
+    let root = root_of(child, parents);
     sessions[child].root_id = sessions[root].id.clone();
     sessions[child].workdir = sessions[root].workdir.clone();
   }
+}
+
+/// The session at the top of a session's parents, itself for a main one.
+pub fn root_of(child: usize, parents: &HashMap<usize, usize>) -> usize {
+  let mut root = child;
+  // Bounded, as crafted logs can link agents in a circle.
+  for _ in 0..parents.len() {
+    match parents.get(&root) {
+      Some(x) => root = *x,
+      None => break,
+    }
+  }
+
+  root
 }
 
 /// Every `*.jsonl` file under the roots, sorted by path components.
