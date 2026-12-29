@@ -26,7 +26,19 @@ update: # dependencies, then the bundled prices from a models.dev checkout in 3r
 clean:
 	cargo clean
 
-.PHONY: compare bench
+.PHONY: dist compare bench
+
+UNIX := aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+WINDOWS := x86_64-pc-windows-gnu
+
+dist: # the release archives in target/distrib, for CI (vladkens/actions/rust-build)
+	cargo install --locked cargo-solo@0.2.0
+	cargo solo build --profile dist --locked $(addprefix --target ,$(UNIX) $(WINDOWS))
+	rm -rf target/distrib && mkdir -p target/distrib
+	for t in $(UNIX); do \
+	  tar czf target/distrib/cctrail-dev-$$t.tar.gz readme.md LICENSE -C target/$$t/dist cctrail || exit 1; \
+	done
+	zip -jq target/distrib/cctrail-dev-$(WINDOWS).zip readme.md LICENSE target/$(WINDOWS)/dist/cctrail.exe
 
 compare: build # the numbers against a reference build on the local history: REF=<main's binary>
 	uv run scripts/compare.py --ref "$(REF)"

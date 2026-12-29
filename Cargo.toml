@@ -21,7 +21,7 @@ rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 toml = "1.2.3"
-ureq = { version = "3.6.1", default-features = false, features = ["rustls"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.192"
